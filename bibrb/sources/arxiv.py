@@ -29,15 +29,20 @@ def build_query(q: str) -> dict:
             terms.append(tok)
         else:
             terms.append("all:" + tok)
-    return {"search_query": " AND ".join(terms), "sortBy": "relevance"}
+    # newest first: with many matches (e.g. an author name) relevance order is
+    # essentially arbitrary, and recent papers are what one usually wants to add
+    return {"search_query": " AND ".join(terms), "sortBy": "submittedDate", "sortOrder": "descending"}
 
 
-def search(q: str, max_results: int = 30, timeout: float = 20) -> list[Hit]:
+def search(q: str, max_results: int = 100, timeout: float = 30) -> tuple[list[Hit], int]:
+    """Returns (hits, total number of matches on arXiv)."""
     params = build_query(q)
     params["max_results"] = max_results
     r = requests.get(API, params=params, timeout=timeout, headers={"User-Agent": USER_AGENT})
     r.raise_for_status()
-    return parse_feed(r.text)
+    hits = parse_feed(r.text)
+    m = re.search(r"<opensearch:totalResults[^>]*>(\d+)<", r.text)
+    return hits, int(m.group(1)) if m else len(hits)
 
 
 def parse_feed(xml: str) -> list[Hit]:

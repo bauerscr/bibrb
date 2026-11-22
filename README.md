@@ -32,7 +32,7 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 
 | command | |
 |---|---|
-| `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id). With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
+| `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id), newest first, up to 100 results. With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
 | `/mr <query>` | search MathSciNet (`au:name ti:words y:2020`, or `MR1234567`). |
 | `/files` | documents not linked to any entry. ⏎ links one to an entry; `/arxiv` or `/mr` searches online using the file name, and the new entry is linked to that file. |
 | `/match` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/acceptall 95` accepts everything scoring ≥ 95. |

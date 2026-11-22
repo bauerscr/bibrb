@@ -964,7 +964,9 @@ class Main(Screen):
     def _search_worker(self, source: str, q: str):
         try:
             if source == "arxiv":
-                hits, note = arxiv.search(q), ""
+                hits, total = arxiv.search(q)
+                note = (f"showing newest {len(hits)} of {total} — add words to narrow"
+                        if total > len(hits) else "")
             else:
                 hits = self.core.msn.search(q)
                 note = self.core.msn.last_mode
@@ -985,7 +987,7 @@ class Main(Screen):
         msg = f"{len(hits)} result{'s' if len(hits) != 1 else ''}"
         if note and note not in ("MathSciNet", "MR number"):
             msg += f" · {note}"
-        self.notify(msg, timeout=3 if not note.startswith("MR Lookup") else 6)
+        self.notify(msg, timeout=6 if note and note not in ("MathSciNet", "MR number") else 3)
 
     # add an online hit -----------------------------------------------------
     def add_flow(self, h: Hit):
