@@ -29,3 +29,11 @@ def test_arxiv_re():
     assert f("https___doi.org_10.48550_arxiv.2609.08980 - x") == "2609.08980"
     assert f("1309.1380v2.pdf") == "1309.1380"
     assert f("math-ph/0101001") == "math-ph/0101001"
+
+
+def test_pdf_basename_all_authors():
+    names = ["Abdelghani", "Bauerschmidt", "Bodineau", "Dagallier", "Müller"]
+    assert L.pdf_basename(names, "This is the title") == \
+        "Abdelghani-Bauerschmidt-Bodineau-Dagallier-Muller--This-is-the-title"
+    long = L.pdf_basename(["Author%d" % i for i in range(40)], "word " * 100)
+    assert len(long) <= 200 and long.endswith("word") and "-et-al--" in long

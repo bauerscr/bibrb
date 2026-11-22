@@ -160,9 +160,13 @@ def slug(s: str, maxlen: int = 90) -> str:
     return out
 
 
-def pdf_basename(last_names: list[str], title: str) -> str:
-    """House naming convention: 'Last1-Last2--Title-words'."""
-    names = [slug(n, 40) for n in last_names if n]
-    if len(names) > 4:
-        names = [names[0], "et-al"]
-    return "-".join(names) + "--" + slug(title)
+def pdf_basename(last_names: list[str], title: str, maxlen: int = 200) -> str:
+    """House naming convention: 'Author1-Author2-...-Authorn--This-is-the-title'.
+
+    All authors are kept; only if the name would exceed `maxlen` characters
+    (filesystems allow 255 bytes) is the title, then the author list, shortened.
+    """
+    names = "-".join(slug(n, 40) for n in last_names if n)
+    if len(names) > maxlen // 2:
+        names = names[: maxlen // 2].rsplit("-", 1)[0] + "-et-al"
+    return names + "--" + slug(title, max(40, maxlen - len(names) - 2))

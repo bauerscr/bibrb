@@ -50,7 +50,8 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 ### Files
 * Loose PDFs in `~/Literature/` itself (browser downloads) are offered too, marked ⇣.
   Linking one moves it to `papers/Author1-Author2--Title-words.pdf` (set `inbox_move = false` to turn this off).
-* Downloaded arXiv PDFs use the same naming scheme.
+* Downloaded arXiv PDFs go to `papers/Author1-Author2-...-Authorn--This-is-the-title.pdf`, with every author listed.
+  For an arXiv entry already in the library without a PDF, the add dialog offers to download just the PDF.
 
 ## MathSciNet access
 Full search uses the MathSciNet API and needs a subscription: it works on a

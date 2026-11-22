@@ -999,6 +999,8 @@ class Main(Screen):
         choices: list[tuple[str, object]] = []
         pf = self.pending_file
         if same_key:
+            if h.pdf_url and self.core.status.get(h.key) != "ok":
+                choices.append((f"Download PDF to papers/ for existing {h.key}", ("dl_existing", h.key)))
             choices.append((f"Show existing {h.key}", ("show", h.key)))
         else:
             if pf:
@@ -1027,14 +1029,19 @@ class Main(Screen):
         if what == "show":
             self.set_mode("library", key)
             return
-        self.busy_msg = f"Adding {h.key}…" + (" (downloading PDF)" if what == "add_dl" else "")
+        self.busy_msg = (f"Downloading PDF for {h.key}…" if what == "dl_existing" else
+                         f"Adding {h.key}…" + (" (downloading PDF)" if what == "add_dl" else ""))
         self._add_worker(h, what, key, self.pending_file)
 
     @work(thread=True, exclusive=True, group="add")
     def _add_worker(self, h: Hit, what: str, replace_key, pending):
         try:
-            key = self.core.add(h, download=(what == "add_dl"), link_file=pending,
-                                replace_key=replace_key if what == "replace" else None)
+            if what == "dl_existing":
+                self.core.download(replace_key, h.pdf_url)
+                key = replace_key
+            else:
+                key = self.core.add(h, download=(what == "add_dl"), link_file=pending,
+                                    replace_key=replace_key if what == "replace" else None)
             err = None
         except Exception as ex:  # noqa: BLE001
             key, err = (h.key if h.key in self.core.bib.by_key else None), str(ex)
@@ -1050,8 +1057,9 @@ class Main(Screen):
         else:
             st = self.core.status.get(key)
             extra = " with PDF" if st == "ok" else ""
-            self.notify(f"{'replaced' if what == 'replace' else 'added'} {key}{extra}", title="papers.bib",
-                        timeout=4)
+            verb = {"replace": "replaced", "dl_existing": "downloaded PDF for"}.get(what, "added")
+            rel = self.core.bib.by_key[key].files[0] if st == "ok" and what != "dl_existing" else ""
+            self.notify(f"{verb} {key}{extra}" + (f"\n{rel}" if rel else ""), title="papers.bib", timeout=5)
         self._cand_cache.clear()
         self._dup_cache.clear()
         self.update_header()
