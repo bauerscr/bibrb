@@ -19,13 +19,51 @@ struct ContentView: View {
         }
     }
 
+    private var selectedEntry: BibEntry? {
+        guard let key = selection else { return nil }
+        return store.index?.entries.first(where: { $0.key == key })
+    }
+
+    /// Full-width list; the selected paper's information is shown in a panel at the bottom.
     private var library: some View {
         let results = store.results
-        return NavigationSplitView {
-            List(results, selection: $selection) { e in
-                EntryRow(entry: e).tag(e.id)
+        return NavigationStack {
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    entryList(results)
+                    if let e = selectedEntry {
+                        Divider()
+                        EntryPanel(entry: e, close: { selection = nil })
+                            .frame(height: geo.size.height * 0.42)
+                            .transition(.move(edge: .bottom))
+                    }
+                }
+                .animation(.easeOut(duration: 0.2), value: selection)
+            }
+            .searchable(text: $store.query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "words · au:name · y:2020- · j:journal")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle(store.index.map { "\(results.count) of \($0.count)" } ?? "Library")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
+        }
+    }
+
+    private func entryList(_ results: [BibEntry]) -> some View {
+        ScrollViewReader { proxy in
+            List(results) { e in
+                Button {
+                    selection = (selection == e.key) ? nil : e.key      // tap again to close
+                } label: {
+                    EntryRow(entry: e)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(selection == e.key ? Color.accentColor.opacity(0.15) : Color.clear)
+                .id(e.key)
             }
             .listStyle(.plain)
+            .refreshable { store.reload(force: true) }
             .overlay {
                 if store.loading && store.index == nil {
                     ProgressView("Reading index…")
@@ -36,19 +74,9 @@ struct ContentView: View {
                     ContentUnavailableView.search(text: store.query)
                 }
             }
-            .searchable(text: $store.query, placement: .sidebar,
-                        prompt: "words · au:name · y:2020- · j:journal")
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .navigationTitle(store.index.map { "\(results.count) of \($0.count)" } ?? "Library")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
-            .refreshable { store.reload(force: true) }
-        } detail: {
-            if let key = selection, let e = store.index?.entries.first(where: { $0.key == key }) {
-                EntryDetailView(entry: e)
-            } else {
-                ContentUnavailableView("Select an entry", systemImage: "doc.text.magnifyingglass")
+            .onChange(of: selection) { _, key in
+                // keep the selected row visible above the panel
+                if let key { withAnimation { proxy.scrollTo(key, anchor: .center) } }
             }
         }
     }
@@ -92,23 +120,27 @@ struct EntryRow: View {
     let entry: BibEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(entry.title.isEmpty ? entry.key : entry.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-            HStack(spacing: 6) {
-                if entry.hasFile {
-                    Image(systemName: "doc.fill").foregroundStyle(.tint).font(.caption2)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: entry.hasFile ? "doc.fill" : "doc")
+                .foregroundStyle(entry.hasFile ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+                .font(.caption)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title.isEmpty ? entry.key : entry.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(entry.shortAuthors).foregroundStyle(.blue)
+                    if !entry.year.isEmpty { Text(entry.year).foregroundStyle(.secondary) }
+                    if !entry.journal.isEmpty {
+                        Text(entry.journal).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                Text(entry.shortAuthors).foregroundStyle(.blue)
-                if !entry.year.isEmpty { Text(entry.year).foregroundStyle(.secondary) }
-                if !entry.journal.isEmpty {
-                    Text(entry.journal).foregroundStyle(.secondary).lineLimit(1)
-                }
+                .font(.caption)
             }
-            .font(.caption)
+            Spacer(minLength: 0)
         }
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 }
 

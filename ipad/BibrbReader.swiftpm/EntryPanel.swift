@@ -2,16 +2,27 @@ import SwiftUI
 import PDFKit
 import UIKit
 
-struct EntryDetailView: View {
+/// Information about the selected paper, shown in the panel at the bottom of the list.
+struct EntryPanel: View {
     @EnvironmentObject var store: LibraryStore
     let entry: BibEntry
+    let close: () -> Void
     @State private var openPDF: PDFItem? = nil
     @State private var copied: String? = nil
+    @State private var showBibtex = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(entry.title).font(.title2.weight(.semibold)).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    Text(entry.title).font(.title3.weight(.semibold)).textSelection(.enabled)
+                    Spacer()
+                    Button(action: close) {
+                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Close")
+                }
                 if !entry.authors.isEmpty || !entry.editors.isEmpty {
                     Text((entry.authors.isEmpty ? entry.editors : entry.authors).joined(separator: "; "))
                         .foregroundStyle(.blue)
@@ -26,9 +37,11 @@ struct EntryDetailView: View {
                     Spacer()
                 }
 
-                documents
-
-                links
+                HStack(alignment: .center, spacing: 16) {
+                    documents
+                    Spacer(minLength: 0)
+                    links
+                }
 
                 if !entry.groups.isEmpty {
                     HStack {
@@ -39,13 +52,19 @@ struct EntryDetailView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("BibTeX").font(.headline)
-                        Spacer()
-                        Button { copy(entry.bibtex, what: "BibTeX") } label: { Label("Copy", systemImage: "doc.on.doc") }
-                            .buttonStyle(.borderless)
+                // BibTeX: collapsed by default, copy without expanding
+                HStack {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { showBibtex.toggle() }
+                    } label: {
+                        Label("BibTeX", systemImage: showBibtex ? "chevron.down" : "chevron.right")
                     }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                    Button { copy(entry.bibtex, what: "BibTeX") } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .buttonStyle(.borderless)
+                }
+                if showBibtex {
                     Text(entry.bibtex)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
@@ -58,10 +77,10 @@ struct EntryDetailView: View {
                 }
             }
             .padding()
-            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .navigationTitle(entry.key)
-        .navigationBarTitleDisplayMode(.inline)
+        .background(.background)
+        .onChange(of: entry.key) { _, _ in showBibtex = false; copied = nil }
         .fullScreenCover(item: $openPDF) { item in
             PDFScreen(url: item.url, title: entry.title)
         }
@@ -72,6 +91,7 @@ struct EntryDetailView: View {
         if entry.files.isEmpty {
             Label("No document", systemImage: "doc").foregroundStyle(.secondary)
         } else {
+            VStack(alignment: .leading, spacing: 6) {
             ForEach(entry.files, id: \.self) { rel in
                 let exists = store.fileExists(rel)
                 let url = store.fileURL(rel)
@@ -87,6 +107,7 @@ struct EntryDetailView: View {
                     }
                     Text(rel).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
+            }
             }
         }
     }
