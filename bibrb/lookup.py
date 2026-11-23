@@ -50,7 +50,7 @@ def first_page(path: str, timeout: float = 15) -> str:
         return ""
     try:
         p = subprocess.run(["pdftotext", "-l", "1", "-q", "-enc", "UTF-8", path, "-"],
-                           capture_output=True, text=True, timeout=timeout)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
         return p.stdout[:6000]
     except (OSError, subprocess.TimeoutExpired):
         return ""

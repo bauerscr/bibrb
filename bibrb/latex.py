@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-ARXIV_RE = re.compile(r"(?<![\d/])(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?!\d)")
+ARXIV_RE = re.compile(r"(?:(?<=abs/)|(?<=pdf/)|(?<![\d/]))(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?(?!\d)")
 
 _ACCENTS = {
     "'": "\u0301", "`": "\u0300", "^": "\u0302", '"': "\u0308", "~": "\u0303",

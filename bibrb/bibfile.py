@@ -335,16 +335,23 @@ class BibFile:
             text = self.text[:e.start] + new_raw.strip() + self.text[e.end:]
         self._write(text)
 
-    def replace_many(self, new_raws: dict[str, str]):
-        """Replace several entries in one atomic write: {key: new raw text}."""
+    def replace_many(self, new_raws: dict[str, str | None]):
+        """Replace (or with None: delete) several entries in one atomic write: {key: new raw text}."""
         self.reload_if_changed()
         for k, raw in new_raws.items():
             if k not in self.by_key:
                 raise KeyError(k)
-            parse_entry(raw)  # validate
+            if raw is not None:
+                parse_entry(raw)  # validate
         out, pos = [], 0
         for e in sorted((self.by_key[k] for k in new_raws), key=lambda e: e.start):
             out.append(self.text[pos:e.start])
+            if new_raws[e.key] is None:
+                end = e.end
+                while end < len(self.text) and self.text[end] in "\r\n":
+                    end += 1
+                pos = end
+                continue
             out.append(new_raws[e.key].strip())
             pos = e.end
         out.append(self.text[pos:])

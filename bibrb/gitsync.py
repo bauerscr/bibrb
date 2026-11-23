@@ -30,13 +30,14 @@ class GitRepo:
         d = os.path.dirname(os.path.abspath(path))
         try:
             p = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
-                               capture_output=True, text=True, timeout=10)
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             return None
         return cls(p.stdout.strip()) if p.returncode == 0 else None
 
     def git(self, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", self.top, *args], capture_output=True, text=True,
+        return subprocess.run(["git", "-C", self.top, *args], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True,
                               timeout=timeout, env={**os.environ, **_ENV})
 
     def inside(self, path: str) -> bool:

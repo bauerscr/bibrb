@@ -2,7 +2,10 @@
 
 A fast terminal UI for a BibTeX library (`~/Literature/papers.bib` plus the
 documents in `papers/` and `books/`): search, match PDFs to entries, and add
-new entries from arXiv and MathSciNet.
+new entries from arXiv and MathSciNet. Vibe-coded.
+
+Integration with Git for syncronization of the BibTeX library and use of
+Syncthing for syncronization of the papers.
 
 ## Install / run
 
@@ -54,7 +57,10 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/uniformize` | unify spellings of journal names (see below). `/uniformize all` applies every recommendation after one confirmation. |
 | `/commit [msg]` | git: commit the bib file (and push), see below |
 | `/export` | writes the cleaned bibliography for LaTeX (`all.bib`, see below) |
-| `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first) |
+| `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first). **Del** on an empty prompt also deletes the selected entry, optionally moving its PDF to the trash |
+| `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
+| `/duplicates` | find duplicate entries and merge them (see below) |
+| `/eprints [words]` | find missing arXiv ids and add them as `eprint` (see below) |
 
 ### Finding entries for documents without one
 `/find` goes through the unlinked documents (`/find papers/Ab`, `/find inbox`: only paths containing the
@@ -78,6 +84,43 @@ Each result is scored against the file name and the first-page text (title, auth
 Esc stops the lookup. It runs at about 2 s per document (arXiv asks for ≥ 3 s between API calls). Results
 are cached in `~/.cache/bibrb/lookup.json`, so stopping and re-running is cheap; `/find refresh …` looks
 up again. Needs `pdftotext` (poppler) for the first-page text.
+
+### Downloading PDFs
+For an entry without a document, ^l (or ⏎) opens the link picker; its first row **⇣ Download the PDF**
+(also `/download`) tries:
+1. the publisher, via the entry's DOI: the `citation_pdf_url` the article page announces, or a known URL
+   pattern (AMS journals). Requests go over IPv4, so through sshuttle / VPN your institution's
+   subscriptions apply;
+2. the arXiv version: the entry's arXiv id, or a preprint found by searching arXiv for the title.
+
+Works with e.g. AMS, APS, EMS, Annals and arXiv. Springer, Elsevier, Wiley, AIP, SIAM and Project Euclid
+block scripted downloads (bot protection), so bibrb falls back to arXiv. If that fails too, it offers to
+open the DOI in the browser; link the downloaded file with ^l. AMS's PDF server takes ~20 s to answer.
+
+### Missing arXiv ids
+`/eprints` looks for the arXiv version of entries that have no arXiv id (`/eprints <words>`: only matching
+entries):
+1. **MathSciNet** for MR entries: it records the arXiv version of publications; asked 100 entries per
+   request, so all MR entries take ~20 s (needs MathSciNet access: VPN / sshuttle / pairing);
+2. **arXiv title search** for the others and for MR entries MathSciNet has no match for (from 1991 on);
+   a hit counts only if it is the same paper (≥ 90 % title similarity and a common author). This runs in
+   the background at arXiv's pace (several seconds per entry; Esc stops, results are cached).
+
+Found ids appear at the top: ⏎ adds `eprint = {<id>}`, `archiveprefix = {arXiv}` (and `primaryclass`),
+`/acceptall` adds all found ids in one write, ^o opens the arXiv page, ^s skips.
+When duplicates are merged, the arXiv id of a merged preprint is kept in the same form.
+
+### Duplicates
+`/duplicates` lists groups of entries that are the same work:
+* ■ same arXiv id, MR number or DOI;
+* □ (nearly) the same title with a common author, typically a preprint (arXiv key) next to its published
+  version (MR key). Never between parts of a series ("… I"/"… II"), a paper and its erratum, book
+  editions, or entries with *different* MR numbers / DOIs / arXiv ids (e.g. two papers with the same title).
+
+⏎ on a group: choose which entry to keep (recommended: published > has a file > more fields). The kept
+entry gets the file, groups, keywords, DOI/URL and arXiv info the others have; the others are deleted, in
+one write. ^s marks a group as "not duplicates"; `/acceptall` merges all ■ groups with the recommended
+choice after one confirmation. Deleted keys disappear: update `\cite` commands that use them.
 
 ### Keys and duplicates
 * arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and a `note`).

@@ -12,7 +12,7 @@ from rapidfuzz import fuzz, process
 
 from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw
-from . import export, gitsync, journals
+from . import duplicates, export, fetchpdf, gitsync, journals
 from .config import Config
 from .filters import Filter, author_counts, journal_counts, sort_entries
 from .pdfs import DocFile, Library
@@ -189,10 +189,62 @@ class Core:
         self.refresh()
         self.log.append(("unlink", key))
 
-    def delete(self, key: str):
+    def delete(self, key: str, trash_files: bool = False) -> list[str]:
+        """Delete an entry; optionally move its document(s) to the trash. Returns trashed paths."""
+        e = self.bib.by_key[key]
+        trashed = []
+        if trash_files:
+            for f in e.files:
+                p = self.lib.abspath(f)
+                if os.path.exists(p):
+                    r = subprocess.run(["gio", "trash", p], stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True)
+                    if r.returncode != 0:
+                        raise OSError(f"could not move {f} to the trash: {r.stderr.strip()}")
+                    trashed.append(f)
         self.bib.replace_entry(key, None)
+        if trashed:
+            self.lib.scan()
         self.refresh()
         self.log.append(("delete", key))
+        return trashed
+
+    def add_eprints(self, found: dict[str, tuple[str, str]]) -> int:
+        """Set eprint / archiveprefix (/ primaryclass) for {key: (arxiv id, primary class)}; one write."""
+        self.reload_if_changed()
+        new_raws = {}
+        for key, (aid, pclass) in found.items():
+            e = self.bib.by_key.get(key)
+            if e is None or e.arxiv_id:
+                continue
+            raw = e.raw
+            for name, val in (("eprint", aid), ("archiveprefix", "arXiv"), ("primaryclass", pclass)):
+                if val and not e.get(name):
+                    raw = set_field_raw(e, name, val)
+                    e = parse_entry(raw)
+            new_raws[key] = raw
+        if new_raws:
+            self.bib.replace_many(new_raws)
+            self.refresh()
+            self.log += [("add arXiv id to", k) for k in new_raws]
+        return len(new_raws)
+
+    def duplicate_groups(self):
+        return duplicates.find_groups(self.bib.entries, self.status)
+
+    def merge(self, keep: str, others: list[str]) -> str:
+        """Keep one entry (completed with file / groups / arXiv info of the others), delete the others."""
+        self.reload_if_changed()
+        k = self.bib.by_key[keep]
+        os_ = [self.bib.by_key[o] for o in others]
+        changes: dict[str, str | None] = {o: None for o in others}
+        new = duplicates.merged_raw(k, os_, self.status)
+        if new != k.raw:
+            changes[keep] = new
+        self.bib.replace_many(changes)
+        self.refresh()
+        self.log.append(("merge", f"{', '.join(others)} → {keep}"))
+        return keep
 
     def replace_raw(self, key: str, raw: str) -> str:
         new = parse_entry(raw.strip())
@@ -234,6 +286,38 @@ class Core:
         elif download and hit.pdf_url and self.status.get(key) != "ok":
             self.download(key, hit.pdf_url)
         return key
+
+    def entry_doi(self, e: Entry) -> str:
+        d = e.get("doi")
+        if not d:
+            m = re.search(r"doi\.org/(10\.\S+)", e.get("url"))
+            d = m.group(1) if m else ""
+        return fetchpdf.clean_doi(d) if d else ""
+
+    def download_for_entry(self, key: str, find_arxiv=None) -> tuple[str, str]:
+        """Fetch the PDF of an entry: publisher via DOI, else its arXiv version (looked up with
+        `find_arxiv(entry) -> id` if the entry has none). Returns (relative path, source url)."""
+        e = self.bib.by_key[key]
+        doi, aid = self.entry_doi(e), e.arxiv_id
+        s = fetchpdf.session(self.cfg.mathscinet_ipv4)
+        try:
+            data, url = fetchpdf.fetch(doi, aid, s)
+        except fetchpdf.FetchError as ex:
+            found = find_arxiv(e) if (find_arxiv and not aid) else ""
+            if not found:
+                raise fetchpdf.FetchError(str(ex) + ("; no arXiv version found" if find_arxiv and not aid else ""))
+            data, url = fetchpdf.fetch("", found, s)
+        dest = self.canonical_path(e, ".pdf")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest + ".part", "wb") as f:
+            f.write(data)
+        os.replace(dest + ".part", dest)
+        self.lib.scan()
+        rel = os.path.relpath(dest, self.cfg.root)
+        self.bib.set_field(key, "file", f":{rel}:PDF")
+        self.refresh()
+        self.log.append(("link", key))
+        return rel, url
 
     def download(self, key: str, url: str) -> str:
         e = self.bib.by_key[key]
@@ -350,7 +434,8 @@ class Core:
             return 0, msg
         env = {**os.environ, "BIBRB_EXPORT_FILE": path, "BIBRB_BIB_FILE": self.bib.path}
         try:
-            p = subprocess.run(c.export_run, shell=True, cwd=c.root, capture_output=True, text=True,
+            p = subprocess.run(c.export_run, shell=True, cwd=c.root, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True,
                                timeout=300, env=env)
         except subprocess.TimeoutExpired:
             return 1, msg + f"\n{c.export_run}: timed out"

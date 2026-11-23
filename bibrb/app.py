@@ -25,6 +25,9 @@ from . import latex
 from .bibfile import BibParseError, Entry
 from .core import Core
 from .journals import Group as JGroup
+from . import eprints as ep
+from .duplicates import DupGroup
+from .lookup import RateLimit
 from .lookup import Finder, Proposal
 from . import filters as flt
 from .pdfs import DocFile
@@ -72,8 +75,11 @@ COMMANDS = [
     Command("open", "", "open the selected document                     ^o"),
     Command("edit", "", "edit the selected entry in $EDITOR             ^e"),
     Command("copy", "", "copy the citation key                          ^y"),
+    Command("download", "", "download the PDF of the selected entry (DOI, else arXiv)"),
+    Command("eprints", "[words]", "find missing arXiv ids (eprint) for entries: MathSciNet, then arXiv"),
     Command("unlink", "", "remove the file field of the selected entry"),
-    Command("delete", "", "delete the selected entry (asks first)"),
+    Command("delete", "", "delete the selected entry (asks first; also: Del on an empty prompt)"),
+    Command("duplicates", "", "find duplicate entries and merge them", ("dups",)),
     Command("export", "", "write the cleaned bibliography (config: export_file) for LaTeX"),
     Command("reload", "", "re-read papers.bib and rescan document folders  ^r"),
     Command("help", "", "keys and commands", ("?",)),
@@ -98,6 +104,8 @@ MODE_LABEL = {
     "match": "match",
     "journals": "journals",
     "find": "find",
+    "dups": "duplicates",
+    "eprints": "arXiv ids",
     "cmd": "",
 }
 PLACEHOLDER = {
@@ -108,6 +116,8 @@ PLACEHOLDER = {
     "match": "Filter suggestions",
     "journals": "Filter journals",
     "find": "Filter documents",
+    "dups": "Filter duplicates",
+    "eprints": "Filter entries",
 }
 
 
@@ -143,7 +153,9 @@ def bib_highlight(raw: str) -> Text:
 
 
 def open_external(viewer: str, target: str):
-    subprocess.Popen(shlex.split(viewer) + [target], stdout=subprocess.DEVNULL,
+    # stdin must not be the terminal: a browser / viewer reading or reconfiguring it would steal
+    # (or garble) the keystrokes of the TUI
+    subprocess.Popen(shlex.split(viewer) + [target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -314,6 +326,7 @@ class Main(Screen):
         Binding("ctrl+y", "copy", show=False, priority=True),
         Binding("ctrl+r", "reload", show=False, priority=True),
         Binding("ctrl+s", "skip", show=False, priority=True),
+        Binding("delete", "delete_key", show=False, priority=True),
     ]
 
     def __init__(self, core: Core):
@@ -338,6 +351,8 @@ class Main(Screen):
         self.journal_groups: list[JGroup] = []
         self._anchor = None   # last selected entry / file / group (survives typing a /command)
         self.proposals: list[Proposal] = []
+        self.dup_groups: list[DupGroup] = []
+        self.eprint_props: list[ep.EprintProposal] = []
         self._finder: Finder | None = None
         self._find_cancel = False
         self._find_current: Proposal | None = None
@@ -438,6 +453,8 @@ class Main(Screen):
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
             "match": "⏎ accept link · ^s skip · ^o open file · /acceptall 95 · esc back",
             "journals": "⏎ choose name · /as <name> custom · ^s skip · /uniformize all · esc back",
+            "eprints": "⏎ add arXiv id · ^s skip · ^o open arXiv page · /acceptall add all found · esc stop/back",
+            "dups": "⏎ choose which to keep · ^s not duplicates · /acceptall merge ■ groups · esc back",
             "find": "⏎ add / link · ^s skip · ^o open file · /mr /arxiv by hand · /acceptall 95 · esc stop/back",
             "cmd": "⏎ run · tab complete · esc cancel",
         }[self.effective_mode]
@@ -508,6 +525,20 @@ class Main(Screen):
             terms = latex.normalize(q).split()
             self.items = [d for d in files if all(t in latex.normalize(d.rel) for t in terms)]
             self.total = len(self.items)
+        elif mode == "eprints":
+            terms = latex.normalize(q).split()
+            by = self.core.bib.by_key
+            order = {"found": 0, "pending": 1, "error": 2, "none": 3}
+            self.items = sorted((p for p in self.eprint_props if p.key in by and all(
+                t in latex.normalize(p.key + " " + by[p.key].title + " " + p.arxiv) for t in terms)),
+                key=lambda p: order[p.status])
+            self.total = len(self.items)
+        elif mode == "dups":
+            terms = latex.normalize(q).split()
+            by = self.core.bib.by_key
+            self.items = [g for g in self.dup_groups if all(k in by for k in g.keys) and all(
+                t in latex.normalize(" ".join(g.keys) + " " + by[g.keys[0]].title) for t in terms)]
+            self.total = len(self.items)
         elif mode == "find":
             terms = latex.normalize(q).split()
             self.items = [p for p in self.proposals
@@ -566,6 +597,25 @@ class Main(Screen):
         elif isinstance(x, DocFile):
             t.append("⇣ " if x.folder == "" else "  ", style=YELLOW)
             t.append(x.rel, style="" if x.folder else YELLOW)
+        elif isinstance(x, ep.EprintProposal):
+            e = self.core.bib.by_key.get(x.key)
+            icon, style = {"pending": ("·", MUTED), "found": ("+", GREEN), "none": ("–", MUTED),
+                           "error": ("!", RED)}[x.status]
+            t.append(f"{icon} ", style=style)
+            t.append(f"{_ellip(x.key, 16):<16} ", style=CORAL if x.status == "found" else MUTED)
+            if x.status == "found":
+                t.append(f"{x.arxiv:<16} ", style=f"bold {GREEN}")
+                t.append(f"{'MR ' if x.source == 'MathSciNet' else 'arX'} ", style=MUTED)
+            else:
+                t.append(" " * 21)
+            t.append(e.title if e else "", style="" if x.status == "found" else MUTED)
+        elif isinstance(x, DupGroup):
+            by = self.core.bib.by_key
+            t.append("■ " if x.strong else "□ ", style=CORAL if x.strong else MUTED)
+            t.append(f"{len(x.keys)}× ", style=YELLOW)
+            for i, k in enumerate(x.keys):
+                t.append(("" if i == 0 else " · ") + k, style=f"bold {GREEN}" if k == x.keep else MUTED)
+            t.append(f"  {by[x.keys[0]].title}", style="")
         elif isinstance(x, Proposal):
             icon, style = {"pending": ("·", MUTED), "add": ("+", GREEN), "existing": ("⇢", BLUE),
                            "dup": ("=", MUTED), "none": ("–", MUTED), "error": ("!", RED)}[x.status]
@@ -636,6 +686,22 @@ class Main(Screen):
             body.update(self.preview_group(x))
         elif isinstance(x, Proposal):
             body.update(self.preview_proposal(x))
+        elif isinstance(x, DupGroup):
+            body.update(self.preview_dups(x))
+        elif isinstance(x, ep.EprintProposal):
+            e = self.core.bib.by_key.get(x.key)
+            t = Text()
+            if x.status == "found":
+                t.append(f"arXiv:{x.arxiv}", style=f"bold {GREEN}")
+                t.append(f"  (from {x.source})\n", style=MUTED)
+                if x.arxiv_title:
+                    t.append(x.arxiv_title + "\n", style="")
+                t.append("⏎ adds  eprint = {" + x.arxiv + "}, archiveprefix = {arXiv}\n\n", style=MUTED)
+            else:
+                t.append({"pending": "looking…", "none": "no arXiv version found",
+                          "error": "lookup failed"}[x.status] + (f": {x.note}" if x.note else "") + "\n\n",
+                         style=MUTED)
+            body.update(Group(t, self.preview_entry(e)) if e else t)
         elif isinstance(x, tuple):
             e, d, s = x
             body.update(Group(Text.assemble(("Suggested link  ", f"bold {CORAL}"), (f"{s:.0f}%\n", MUTED)),
@@ -733,6 +799,28 @@ class Main(Screen):
         t.append("Spelled-out names that get replaced are kept in fjournal.", style=MUTED)
         return t
 
+    def preview_dups(self, g: DupGroup):
+        by = self.core.bib.by_key
+        head = Text()
+        head.append(("same identifier: " if g.strong else "similar title: ") + ", ".join(g.reasons) + "\n",
+                    style=CORAL if g.strong else YELLOW)
+        head.append("✓ = recommended to keep (published > has file > more fields)\n", style=MUTED)
+        parts = [head]
+        for k in sorted(g.keys, key=lambda k: k != g.keep):
+            e = by[k]
+            t = Text("\n")
+            t.append("✓ " if k == g.keep else "  ", style=GREEN)
+            t.append(k, style=f"bold {GREEN if k == g.keep else CORAL}")
+            t.append(f"  @{e.type}  {e.venue} {e.year}\n", style=MUTED)
+            st = self.core.status[k]
+            t.append({"ok": "  ● ", "missing": "  ✗ ", "none": "  ○ no file"}[st],
+                     style={"ok": GREEN, "missing": RED, "none": MUTED}[st])
+            if e.files:
+                t.append(", ".join(e.files))
+            t.append("\n")
+            parts += [t, self._bib_syntax(e.raw)]
+        return Group(*parts)
+
     def preview_proposal(self, p: Proposal):
         t = Text()
         t.append(p.file.name + "\n", style="bold")
@@ -820,13 +908,18 @@ class Main(Screen):
             self.choose_journal(x)
         elif isinstance(x, Proposal):
             self.accept_proposal(x)
+        elif isinstance(x, DupGroup):
+            self.choose_duplicate(x)
+        elif isinstance(x, ep.EprintProposal):
+            if x.status == "found":
+                self._apply_eprints([x])
 
     def action_move(self, d: int):
         self.results.move(d)
 
     def action_escape(self):
         if self.busy_msg:
-            if self.mode == "find":
+            if self.mode in ("find", "eprints"):
                 self._find_cancel = True
             self.busy_msg = ""
         elif self.input.value:
@@ -885,7 +978,13 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n == "find":
+        if n == "eprints":
+            self.start_eprints(arg)
+        elif n == "download":
+            self.download_entry()
+        elif n == "duplicates":
+            self.start_duplicates()
+        elif n == "find":
             self.start_find(arg)
         elif n == "uniformize":
             self.start_uniformize(all_=arg.lower() == "all")
@@ -1325,6 +1424,8 @@ class Main(Screen):
             open_external(viewer, x[1].path)
         elif isinstance(x, Proposal):
             open_external(viewer, x.file.path)
+        elif isinstance(x, ep.EprintProposal) and x.arxiv:
+            open_external(viewer, f"https://arxiv.org/abs/{x.arxiv}")
         elif isinstance(x, Hit):
             url = (f"https://arxiv.org/abs/{x.arxiv}" if x.source == "arxiv"
                    else f"https://mathscinet.ams.org/mathscinet/article?mr={x.mrnumber}")
@@ -1364,6 +1465,10 @@ class Main(Screen):
         self.core.reload_if_changed()
         pool = self.core.unlinked_files()
         initial = [(d, s) for d, s in self.core.lib.candidates(e, pool, limit=30)]
+        doi = self.core.entry_doi(e)
+        src = " · ".join(x for x in [f"doi.org/{doi}" if doi else "", f"arXiv:{e.arxiv_id}" if e.arxiv_id else "",
+                                     "" if e.arxiv_id else "else search arXiv"] if x)
+        initial = [("__download__", src)] + initial
 
         def filt(q):
             terms = latex.normalize(q).split()
@@ -1373,6 +1478,10 @@ class Main(Screen):
         def render(item, width=0):
             d, s = item
             t = Text(no_wrap=True, overflow="ellipsis")
+            if d == "__download__":
+                t.append("  ⇣  Download the PDF", style=f"bold {CORAL}")
+                t.append(f"   ({s})", style=MUTED)
+                return t
             t.append(f"{s:3.0f}  " if s is not None else "     ", style=GREEN if (s or 0) >= 90 else MUTED)
             linked = d.rel in self.core.linked
             t.append(d.rel, style=MUTED if linked else (YELLOW if d.folder == "" else ""))
@@ -1386,6 +1495,9 @@ class Main(Screen):
             if item is None:
                 return
             d = item[0]
+            if d == "__download__":
+                self.download_entry(e)
+                return
             try:
                 rel = self.core.link(e.key, d)
             except Exception as ex:  # noqa: BLE001
@@ -1395,7 +1507,54 @@ class Main(Screen):
             self.after_change(keep=e.key)
 
         self.app.push_screen(Picker("Link a document", sub, initial, filt, render,
-                                    lambda it: open_external(self.core.cfg.viewer, it[0].path)), done)
+                                    lambda it: it[0] != "__download__" and
+                                    open_external(self.core.cfg.viewer, it[0].path)), done)
+
+    # download a PDF for an entry ---------------------------------------------
+    def download_entry(self, e: Entry | None = None):
+        e = e or self._sel_entry()
+        if e is None:
+            return
+        if self.core.status.get(e.key) == "ok":
+            self.notify(f"{e.key} already has a file", timeout=3)
+            return
+        self.busy_msg = f"Downloading the PDF of {e.key}…"
+        self._download_worker(e.key)
+
+    @work(thread=True, exclusive=True, group="download")
+    def _download_worker(self, key: str):
+        def find_arxiv(e: Entry) -> str:
+            from .lookup import same_paper, _sig_words, query
+            from .sources import Hit as _Hit
+            me = _Hit("bib", e.key, e.title, e.authors, e.year)
+            au = latex.strip_accents(e.last_names[0]).split()[-1] if e.last_names else ""
+            for h in arxiv.search(query(au, _sig_words(e.title, 6), "arxiv"))[0]:
+                if same_paper(h, me):
+                    return h.arxiv
+            return ""
+        try:
+            rel, url = self.core.download_for_entry(key, find_arxiv)
+            err = None
+        except Exception as ex:  # noqa: BLE001
+            rel, url, err = "", "", str(ex)
+        self.app.call_from_thread(self._download_done, key, rel, url, err)
+
+    def _download_done(self, key: str, rel: str, url: str, err: str | None):
+        self.busy_msg = ""
+        if not err:
+            how = "arXiv version" if "arxiv.org" in url else "publisher"
+            self.notify(f"{key} → {rel}\n({how}: {url[:80]})", title="downloaded", timeout=6)
+            self.after_change(keep=key)
+            return
+        e = self.core.bib.by_key.get(key)
+        doi = self.core.entry_doi(e) if e else ""
+        body = Text()
+        body.append("Tried: " + err.replace("; ", "\n       ") + "\n\n", style=MUTED)
+        body.append("Publishers that need JavaScript or a login (Springer, Elsevier, Wiley, …) can't be\n"
+                    "downloaded automatically. Download it in the browser, then link it with ^l.", style=MUTED)
+        choices = [("OK", None)] + ([(f"Open https://doi.org/{doi} in the browser", "open")] if doi else [])
+        self.app.push_screen(Choice(f"Could not download {key}", body, choices),
+                             lambda c: c == "open" and open_external(self.core.cfg.viewer, f"https://doi.org/{doi}"))
 
     def pick_entry_for_file(self, d: DocFile):
         initial = self.core.lib.entry_candidates_for_file(d, self.core.entries, limit=30)
@@ -1450,18 +1609,194 @@ class Main(Screen):
                                     [("Unlink (file stays on disk)", True), ("Cancel", False)]),
                              lambda ok: ok and (self.core.unlink(e.key), self.after_change(keep=e.key)))
 
+    def action_delete_key(self):
+        """Del: delete the selected entry when the prompt is empty, otherwise delete a character."""
+        if self.input.value or self.mode != "library" or not isinstance(self.selected(), Entry):
+            self.input.action_delete_right()
+            return
+        self.delete_selected()
+
     def delete_selected(self):
         e = self._sel_entry()
         if not e:
             return
+        has_file = self.core.entry_path(e) is not None
+        choices = [("Delete entry (keep the PDF)" if has_file else "Delete entry", "entry")]
+        if has_file:
+            choices.append((f"Delete entry and move {os.path.basename(self.core.entry_path(e))} to the trash",
+                            "trash"))
+        choices.append(("Cancel", None))
 
-        def done(ok):
-            if ok:
-                self.core.delete(e.key)
-                self.notify(f"deleted {e.key} (backup: papers.bib.bak)", timeout=4)
-                self.after_change()
-        self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw),
-                                    [("Delete entry", True), ("Cancel", False)]), done)
+        def done(what):
+            if not what:
+                return
+            try:
+                trashed = self.core.delete(e.key, trash_files=(what == "trash"))
+            except Exception as ex:  # noqa: BLE001
+                self.notify(str(ex), title="delete failed", severity="error", timeout=8)
+                return
+            self.notify(f"deleted {e.key}" + (f", trashed {', '.join(trashed)}" if trashed else ""),
+                        title="papers.bib", timeout=4)
+            self.after_change()
+        self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw), choices), done)
+
+    # missing arXiv ids -------------------------------------------------------
+    def start_eprints(self, arg: str = ""):
+        entries = ep.candidates(self.core.search(arg, limit=1_000_000)[0] if arg.strip() else self.core.entries)
+        if not entries:
+            self.notify("all matching entries have an arXiv id", timeout=3)
+            return
+        self.eprint_props = [ep.EprintProposal(e.key) for e in entries]
+        self._find_cancel = False
+        self.set_mode("eprints", "")
+        self.busy_msg = f"Asking MathSciNet about {sum(1 for e in entries if e.mrnumber)} MR entries…"
+        self._eprint_worker([e.key for e in entries])
+
+    @work(thread=True, exclusive=True, group="eprints")
+    def _eprint_worker(self, keys: list[str]):
+        by = self.core.bib.by_key
+        entries = [by[k] for k in keys if k in by]
+        cache_path = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                                  "bibrb", "eprints.json")
+        cache = ep.EprintCache(cache_path)
+        # 1. MathSciNet, in batches
+        mrs = [e for e in entries if e.mrnumber]
+        try:
+            m = ep.msn_matches(self.core.msn, [e.mrnumber for e in mrs]) if mrs else {}
+        except Exception as ex:  # noqa: BLE001
+            m = None
+            self.app.call_from_thread(self.notify, f"MathSciNet: {ex}", severity="warning")
+        if m is None and mrs:
+            self.app.call_from_thread(self.notify, "no MathSciNet access (VPN / sshuttle / pairing?): "
+                                      "using arXiv search only", severity="warning", timeout=8)
+        updates = []
+        for e in mrs:
+            if m and e.mrnumber in m:
+                updates.append(ep.EprintProposal(e.key, "found", m[e.mrnumber], "MathSciNet"))
+        self.app.call_from_thread(self._eprints_found, updates)
+        # 2. arXiv search for the rest
+        done_keys = {u.key for u in updates}
+        rest = [e for e in entries if e.key not in done_keys]
+        todo = [e for e in rest if ep.worth_arxiv_search(e)]
+        self.app.call_from_thread(self._eprints_found,
+                                  [ep.EprintProposal(e.key, "none", note=f"before {ep.ARXIV_START}")
+                                   for e in rest if not ep.worth_arxiv_search(e)])
+        rate = RateLimit(3.0)
+        search = lambda q: arxiv.search(q)[0]  # noqa: E731
+        for i, e in enumerate(todo):
+            if self._find_cancel:
+                break
+            p = cache.get(e)
+            if p is None:
+                p = ep.search_one(e, search, rate)
+                cache.put(e, p)
+                if i % 10 == 9:
+                    cache.save()
+            self.app.call_from_thread(self._eprints_found, [p], f"Searching arXiv {i + 1}/{len(todo)}…")
+        cache.save()
+        self.app.call_from_thread(self._eprints_done)
+
+    def _eprints_found(self, updates, msg: str | None = None):
+        idx = {p.key: i for i, p in enumerate(self.eprint_props)}
+        for u in updates:
+            if u.key in idx:
+                self.eprint_props[idx[u.key]] = u
+        if msg and self.busy_msg:
+            self.busy_msg = msg
+        if self.mode == "eprints" and not self.input.value.startswith("/"):
+            cur = self.results.cursor or 0
+            self.refresh_list()
+            self.results.cursor = cur
+
+    def _eprints_done(self):
+        self.busy_msg = ""
+        n = sum(p.status == "found" for p in self.eprint_props)
+        self.notify(f"{n} arXiv ids found · /acceptall adds them all", title="arXiv ids", timeout=8)
+
+    def _apply_eprints(self, props):
+        try:
+            n = self.core.add_eprints({p.key: (p.arxiv, p.primaryclass) for p in props})
+        except Exception as ex:  # noqa: BLE001
+            self.notify(str(ex), title="could not add arXiv ids", severity="error", timeout=8)
+            return
+        keys = {p.key for p in props}
+        cur = self.results.cursor or 0
+        self.eprint_props = [p for p in self.eprint_props if p.key not in keys]
+        self._dup_cache.clear()
+        self.update_header()
+        self.refresh_list()
+        self.results.cursor = cur
+        self.notify(f"added {n} arXiv id{'s' if n != 1 else ''}", title="papers.bib", timeout=4)
+
+    # duplicates ------------------------------------------------------------
+    def start_duplicates(self):
+        self.dup_groups = self.core.duplicate_groups()
+        self.set_mode("dups", "")
+        n = sum(g.strong for g in self.dup_groups)
+        self.notify(f"{len(self.dup_groups)} groups of duplicates · {n} with the same arXiv id / MR number / DOI"
+                    if self.dup_groups else "no duplicates found", timeout=5)
+
+    def _merge_text(self, g: DupGroup, keep: str) -> str:
+        others = [k for k in g.keys if k != keep]
+        return f"Keep {keep}, delete {', '.join(others)}"
+
+    def choose_duplicate(self, g: DupGroup):
+        by = self.core.bib.by_key
+        choices = []
+        for k in sorted(g.keys, key=lambda k: k != g.keep):
+            e = by[k]
+            desc = "published" if e.mrnumber else ("arXiv" if e.arxiv_id else e.type)
+            if self.core.status[k] == "ok":
+                desc += ", has file"
+            choices.append((self._merge_text(g, k) + f"   ({desc}{', recommended' if k == g.keep else ''})", k))
+        choices += [("Not duplicates (skip)", "__skip__"), ("Cancel", None)]
+        body = Group(self.preview_dups(g), Text(
+            "\nThe kept entry gets the file, groups, keywords and arXiv info the others have.\n"
+            "Deleted keys disappear: update \\cite commands that use them.", style=YELLOW))
+
+        def done(keep):
+            if keep is None:
+                return
+            if keep == "__skip__":
+                self.action_skip()
+                return
+            self._merge([(g, keep)])
+        self.app.push_screen(Choice(f"Duplicates: {', '.join(g.reasons)}", body, choices), done)
+
+    def _merge(self, todo: list[tuple[DupGroup, str]]):
+        n, errors = 0, []
+        for g, keep in todo:
+            try:
+                self.core.merge(keep, [k for k in g.keys if k != keep])
+                n += 1
+            except Exception as ex:  # noqa: BLE001
+                errors.append(f"{keep}: {ex}")
+        done = {id(g) for g, _ in todo}
+        i = self.results.cursor or 0
+        self.dup_groups = [g for g in self.dup_groups if id(g) not in done]
+        self._cand_cache.clear()
+        self.update_header()
+        self.refresh_list()
+        self.results.cursor = i
+        msg = (self._merge_text(todo[0][0], todo[0][1]) if n == 1 and len(todo) == 1
+               else f"merged {n} groups")
+        self.notify(msg + (f" · {len(errors)} errors: {errors[0]}" if errors else ""), title="papers.bib",
+                    severity="warning" if errors else "information", timeout=6)
+
+    def merge_all_strong(self):
+        todo = [g for g in self.dup_groups if g.strong]
+        if not todo:
+            self.notify("no groups with the same arXiv id / MR number / DOI", timeout=3)
+            return
+        body = Text()
+        for g in todo:
+            body.append(f"keep {g.keep:<16}", style=GREEN)
+            body.append(" delete " + ", ".join(k for k in g.keys if k != g.keep) + f"   ({', '.join(g.reasons)})\n",
+                        style=MUTED)
+        body.append("\nTitle-only groups (□) are left for you to review.", style=MUTED)
+        self.app.push_screen(Choice(f"Merge {len(todo)} groups with the same identifier?", body,
+                                    [("Merge all, keeping the recommended entry", True), ("Cancel", False)]),
+                             lambda ok: ok and self._merge([(g, g.keep) for g in todo]))
 
     # edit in $EDITOR -----------------------------------------------------
     def action_edit(self):
@@ -1673,6 +2008,18 @@ class Main(Screen):
         if self.mode == "find" and isinstance(x, Proposal):
             self._drop_proposal(x)
             return
+        if self.mode == "eprints" and isinstance(x, ep.EprintProposal):
+            i = self.results.cursor or 0
+            self.eprint_props = [p for p in self.eprint_props if p is not x]
+            self.refresh_list()
+            self.results.cursor = i
+            return
+        if self.mode == "dups" and isinstance(x, DupGroup):
+            i = self.results.cursor or 0
+            self.dup_groups = [g for g in self.dup_groups if g is not x]
+            self.refresh_list()
+            self.results.cursor = i
+            return
         if self.mode == "journals" and isinstance(x, JGroup):
             i = self.results.cursor or 0
             self.journal_groups = [g for g in self.journal_groups if g is not x]
@@ -1693,6 +2040,24 @@ class Main(Screen):
             return
         if self.mode == "find":
             self.accept_all_found(thr)
+            return
+        if self.mode == "dups":
+            self.merge_all_strong()
+            return
+        if self.mode == "eprints":
+            found = [p for p in self.eprint_props if p.status == "found"]
+            if not found:
+                self.notify("no arXiv ids found (yet)", timeout=2)
+                return
+            body = Text()
+            for p in found[:40]:
+                body.append(f"{p.key:<16} ", style=CORAL)
+                body.append(f"arXiv:{p.arxiv:<16}", style=GREEN)
+                body.append(f" {p.source}\n", style=MUTED)
+            if len(found) > 40:
+                body.append(f"… and {len(found) - 40} more\n", style=MUTED)
+            self.app.push_screen(Choice(f"Add {len(found)} arXiv ids?", body, [("Add all", True), ("Cancel", False)]),
+                                 lambda ok: ok and self._apply_eprints(found))
             return
         todo = [p for p in self.match_pairs if p[2] >= thr]
         if not todo:
