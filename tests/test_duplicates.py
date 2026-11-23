@@ -182,3 +182,62 @@ def test_merge_normalises_arxiv_id():
     k2 = parse_entry("@Article{MR2,\n  title = {T},\n  eprint = {arXiv:1111.1111},\n}")
     m = parse_entry(merged_raw(k2, [parse_entry("@Misc{1504.05170,\n  title = {T},\n}")], {}))
     assert m.get("eprint") == "arXiv:1111.1111" and not m.get("archiveprefix")
+
+
+def test_delete_key_in_other_modes(tmp_path, monkeypatch):
+    c = core(tmp_path)
+    (tmp_path / "papers" / "loose.pdf").write_bytes(b"%PDF")
+    c.lib.scan()
+    c.refresh()
+    trashed = []
+
+    class R:
+        returncode, stderr = 0, ""
+
+    def fake_run(cmd, **kw):
+        trashed.append(cmd[-1])
+        os.remove(cmd[-1])
+        return R()
+    monkeypatch.setattr("bibrb.core.subprocess.run", fake_run)
+
+    async def until_choice(app, pilot):
+        for _ in range(30):
+            await pilot.pause(0.1)
+            if type(app.screen).__name__ == "Choice":
+                return
+
+    async def main():
+        app = BibApp(c)
+        async with app.run_test(size=(150, 36)) as pilot:
+            scr = app.screen
+            # duplicates: choose which entry of the group to delete
+            await pilot.press(*"/duplicates", "enter")
+            await pilot.pause(0.2)
+            scr.results.cursor = [set(g.keys) for g in scr.items].index({"2202.02295", "MR4720217"})
+            await pilot.press("delete")
+            await until_choice(app, pilot)
+            assert [k for _, k in app.screen.choices] == ["2202.02295", "MR4720217", None]
+            await pilot.press("1")                                  # delete 2202.02295 …
+            await until_choice(app, pilot)
+            await pilot.press("1")                                  # … entry only (keep the PDF)
+            await pilot.pause(0.3)
+            assert "2202.02295" not in c.bib.by_key
+            assert all("2202.02295" not in g.keys for g in scr.dup_groups) and len(scr.items) == 1
+            # files: Delete moves an unlinked document to the trash
+            await pilot.press("escape")
+            await pilot.press(*"/files", "enter")
+            await pilot.pause(0.2)
+            names = [d.name for d in scr.items]
+            scr.results.cursor = names.index("loose.pdf")
+            await pilot.press("delete")
+            await until_choice(app, pilot)
+            await pilot.press("enter")                              # default: Cancel
+            await pilot.pause(0.1)
+            assert not trashed
+            await pilot.press("delete")
+            await until_choice(app, pilot)
+            await pilot.press("1")
+            await pilot.pause(0.3)
+            assert trashed and trashed[0].endswith("loose.pdf")
+            assert "loose.pdf" not in [d.name for d in scr.items]
+    asyncio.run(main())

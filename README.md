@@ -27,7 +27,9 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | ^o | open the document / the arXiv or MathSciNet page |
 | ^e | edit the entry in `$EDITOR` (validated before saving) |
 | ^y | copy the citation key |
-| del | delete the selected entry (asks; Enter = cancel; the PDF can go to the trash). While editing the search text, Del deletes the character after the cursor as usual |
+| ^d | download the PDF of the selected entry (DOI, else arXiv; see below) |
+| ^p | arXiv preprint: look for the published version on MathSciNet (see below) |
+| del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/match`, `/eprints`, `/published`, `/versions`; its PDF can go to the trash), one entry of a duplicate group (`/duplicates`), or the document itself, moved to the trash (`/files`, `/find`). While editing text, Del deletes the character after the cursor as usual |
 | ^r | reload `papers.bib` and rescan the folders |
 | esc | clear the prompt / back to the library |
 | ^c ^c | quit |
@@ -61,6 +63,7 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/unlink` | remove the file link of the selected entry (asks first) |
 | `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
 | `/duplicates` | find duplicate entries and merge them (see below) |
+| `/published [words]` | find published versions of arXiv preprints and replace them (see below) |
 | `/versions [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
 | `/eprints [words]` | find missing arXiv ids and add them as `eprint` (see below) |
 
@@ -98,6 +101,16 @@ For an entry without a document, ^l (or ⏎) opens the link picker; its first ro
 Works with e.g. AMS, APS, EMS, Annals and arXiv. Springer, Elsevier, Wiley, AIP, SIAM and Project Euclid
 block scripted downloads (bot protection), so bibrb falls back to arXiv. If that fails too, it offers to
 open the DOI in the browser; link the downloaded file with ^l. AMS's PDF server takes ~20 s to answer.
+
+### Published versions of preprints
+`/published` asks MathSciNet, for every arXiv preprint (arXiv id, no MR number), whether it has been published
+(`/published <words>`: only matching entries; about one per second, in the background). On a selected preprint,
+**^p** checks just that one. A hit counts if MathSciNet links it to the preprint's arXiv id (✓, certain) or
+has the same title and a common author (≈, please check); never if MathSciNet links it to a different arXiv id.
+
+⏎ replaces the preprint by the published entry (MR key): file, groups and keywords carry over, the arXiv id
+stays as `eprint`. If the published entry is already in the library (⇢), the preprint is merged into it.
+`/acceptall` replaces all ✓ matches; ≈ matches are reviewed one by one. The key changes: update `\cite`s.
 
 ### Newer arXiv versions
 `/versions` checks the linked PDFs of entries with an arXiv id (`/versions <words>`: only matching entries).

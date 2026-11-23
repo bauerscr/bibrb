@@ -8,7 +8,7 @@ A read-only, offline companion app for bibrb: search the library and open PDFs o
 
 ## Install (Swift Playgrounds, no Mac needed)
 1. Get the folder `BibrbReader.swiftpm` onto the iPad (Files app), e.g. as a zip via the synced folder,
-   iCloud Drive or a Git client such as Working Copy (branch `ipad-app`). Unzip it in Files if needed.
+   iCloud Drive or a Git client such as Working Copy (folder `ipad/` of the repository). Unzip it in Files if needed.
 2. Open it in **Swift Playgrounds** (tap it in Files, or Swift Playgrounds → "Locations").
 3. Press ▶︎. On first start, choose your **Literature** folder (Möbius Sync's copy). The choice is remembered.
 

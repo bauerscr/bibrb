@@ -117,3 +117,22 @@ def test_failed_download_dialog_defaults_to_ok(tmp_path, monkeypatch):
             await pilot.pause(0.1)
             assert scr.input.value == "doe" and len(scr.items) == 1
     asyncio.run(main())
+
+
+def test_ctrl_d_downloads(tmp_path, monkeypatch):
+    (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=[]))
+    got = []
+    monkeypatch.setattr(core, "download_for_entry", lambda key, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            await pilot.press(*"doe", "ctrl+d")
+            for _ in range(20):
+                await pilot.pause(0.1)
+                if got:
+                    break
+            assert app.screen.input.value == "doe"          # ^d did not edit the prompt
+    asyncio.run(main())
+    assert got == ["A"]

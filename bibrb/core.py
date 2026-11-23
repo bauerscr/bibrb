@@ -246,6 +246,29 @@ class Core:
         self.log.append(("update PDF of", f"{key} (arXiv v{version})"))
         return path
 
+    def publish(self, key: str, hit: Hit) -> str:
+        """Replace the arXiv preprint `key` by its published version `hit` (MR key).  File, groups,
+        keywords, DOI/URL carry over and the arXiv id is kept as eprint.  If the published entry
+        is already in the library, the preprint is merged into it.  Returns the new key."""
+        self.reload_if_changed()
+        old = self.bib.by_key[key]
+        if hit.key in self.bib.by_key and hit.key != key:
+            self.merge(hit.key, [key])
+            return hit.key
+        new = duplicates.merged_raw(parse_entry(hit.bibtex), [old], self.status)
+        self.bib.replace_entry(key, new)
+        self.refresh()
+        self.log.append(("publish", f"{key} → {hit.key}"))
+        return parse_entry(new).key
+
+    def trash_file(self, d: DocFile):
+        """Move a document to the trash (gio) and rescan."""
+        r = subprocess.run(["gio", "trash", d.path], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise OSError(r.stderr.strip() or f"gio trash failed for {d.rel}")
+        self.lib.scan()
+        self.refresh()
+
     def duplicate_groups(self):
         return duplicates.find_groups(self.bib.entries, self.status)
 
