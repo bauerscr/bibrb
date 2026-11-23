@@ -1,0 +1,157 @@
+import SwiftUI
+import PDFKit
+import UIKit
+
+struct EntryDetailView: View {
+    @EnvironmentObject var store: LibraryStore
+    let entry: BibEntry
+    @State private var openPDF: PDFItem? = nil
+    @State private var copied: String? = nil
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(entry.title).font(.title2.weight(.semibold)).textSelection(.enabled)
+                if !entry.authors.isEmpty || !entry.editors.isEmpty {
+                    Text((entry.authors.isEmpty ? entry.editors : entry.authors).joined(separator: "; "))
+                        .foregroundStyle(.blue)
+                }
+                Text([entry.venue, entry.year].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Text(entry.key).font(.body.monospaced().weight(.semibold)).foregroundStyle(.tint)
+                    Button { copy(entry.key, what: "key") } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.borderless)
+                    Spacer()
+                }
+
+                documents
+
+                links
+
+                if !entry.groups.isEmpty {
+                    HStack {
+                        ForEach(entry.groups, id: \.self) { g in
+                            Text(g).font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("BibTeX").font(.headline)
+                        Spacer()
+                        Button { copy(entry.bibtex, what: "BibTeX") } label: { Label("Copy", systemImage: "doc.on.doc") }
+                            .buttonStyle(.borderless)
+                    }
+                    Text(entry.bibtex)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                }
+                if let copied {
+                    Text("Copied \(copied)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+            .frame(maxWidth: 820, alignment: .leading)
+        }
+        .navigationTitle(entry.key)
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $openPDF) { item in
+            PDFScreen(url: item.url, title: entry.title)
+        }
+    }
+
+    @ViewBuilder
+    private var documents: some View {
+        if entry.files.isEmpty {
+            Label("No document", systemImage: "doc").foregroundStyle(.secondary)
+        } else {
+            ForEach(entry.files, id: \.self) { rel in
+                let exists = store.fileExists(rel)
+                let url = store.fileURL(rel)
+                HStack {
+                    if exists, let url, url.pathExtension.lowercased() == "pdf" {
+                        Button { openPDF = PDFItem(url: url) } label: { Label("Open PDF", systemImage: "doc.richtext") }
+                            .buttonStyle(.borderedProminent)
+                    } else if exists, let url {
+                        ShareLink(item: url) { Label("Open in…", systemImage: "square.and.arrow.up") }
+                            .buttonStyle(.bordered)
+                    } else {
+                        Label("not on this iPad (yet)", systemImage: "icloud.slash").foregroundStyle(.secondary)
+                    }
+                    Text(rel).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var links: some View {
+        HStack(spacing: 16) {
+            if !entry.arxiv.isEmpty, let u = URL(string: "https://arxiv.org/abs/\(entry.arxiv)") {
+                Link("arXiv:\(entry.arxiv)", destination: u)
+            }
+            if !entry.doi.isEmpty, let u = URL(string: "https://doi.org/\(entry.doi)") {
+                Link("DOI", destination: u)
+            }
+            if !entry.mr.isEmpty, let u = URL(string: "https://mathscinet.ams.org/mathscinet/article?mr=\(entry.mr)") {
+                Link("MR\(entry.mr)", destination: u)
+            }
+        }
+        .font(.callout)
+    }
+
+    private func copy(_ s: String, what: String) {
+        UIPasteboard.general.string = s
+        copied = what
+    }
+}
+
+struct PDFItem: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+struct PDFScreen: View {
+    let url: URL
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            PDFKitView(url: url)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                    }
+                }
+        }
+    }
+}
+
+struct PDFKitView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> PDFView {
+        let v = PDFView()
+        v.autoScales = true
+        v.displayMode = .singlePageContinuous
+        v.displayDirection = .vertical
+        v.document = PDFDocument(url: url)
+        return v
+    }
+
+    func updateUIView(_ v: PDFView, context: Context) {
+        if v.document?.documentURL != url { v.document = PDFDocument(url: url) }
+    }
+}
