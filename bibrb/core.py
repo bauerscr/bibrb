@@ -12,7 +12,9 @@ from rapidfuzz import fuzz, process
 
 from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw
+from . import export, gitsync, journals
 from .config import Config
+from .filters import Filter, author_counts, journal_counts, sort_entries
 from .pdfs import DocFile, Library
 from .sources import Hit, USER_AGENT
 from .sources.mathscinet import MathSciNet
@@ -27,6 +29,8 @@ class Core:
         self.lib = Library(cfg.root, cfg.folders, cfg.inbox)
         self.lib.scan()
         self.msn = MathSciNet(cfg.mathscinet_cookie)
+        self.log: list[tuple[str, str]] = []          # this session's changes (for commit messages)
+        self.repo = gitsync.GitRepo.for_file(self.bib.path)
         self.refresh()
 
     # ------------------------------------------------------------- state
@@ -47,6 +51,8 @@ class Core:
                 ok = ok or os.path.exists(self.lib.abspath(f))
             self.status[e.key] = "ok" if ok else "missing"
         self._titles = [latex.normalize(e.title) for e in self.bib.entries]
+        self.journals = journal_counts(self.bib.entries)
+        self.authors = author_counts(self.bib.entries)
         self._order = {e.key: i for i, e in enumerate(self.bib.entries)}
 
     def reload_if_changed(self) -> bool:
@@ -78,8 +84,10 @@ class Core:
         return None
 
     # ------------------------------------------------------------ search
-    def search(self, query: str, limit: int = 400) -> tuple[list[Entry], int]:
-        """Multi-term, accent-insensitive search.  Filters: +pdf  -pdf  !pdf"""
+    def search(self, query: str, limit: int = 400, flt: Filter | None = None,
+               sort: tuple[str, bool] | None = None) -> tuple[list[Entry], int]:
+        """Multi-term, accent-insensitive search.  Filters: +pdf  -pdf  !pdf.
+        `flt` restricts by author / year / journal; `sort` overrides the default order."""
         want = None
         terms = []
         for t in query.split():
@@ -91,10 +99,14 @@ class Core:
         for e in self.bib.entries:
             if want and self.status[e.key] != want:
                 continue
+            if flt is not None and not flt.matches(e):
+                continue
             hay = e.haystack
             if all(t in hay for t in terms):
                 res.append(e)
-        if terms:
+        if sort is not None:
+            res = sort_entries(res, sort)
+        elif terms:
             pre = [" " + t for t in terms]
 
             def rank(e: Entry):
@@ -169,15 +181,18 @@ class Core:
         ftype = os.path.splitext(rel)[1].lstrip(".").upper() or "PDF"
         self.bib.set_field(key, "file", f":{rel}:{ftype}")
         self.refresh()
+        self.log.append(("link", key))
         return rel
 
     def unlink(self, key: str):
         self.bib.set_field(key, "file", None)
         self.refresh()
+        self.log.append(("unlink", key))
 
     def delete(self, key: str):
         self.bib.replace_entry(key, None)
         self.refresh()
+        self.log.append(("delete", key))
 
     def replace_raw(self, key: str, raw: str) -> str:
         new = parse_entry(raw.strip())
@@ -185,6 +200,7 @@ class Core:
             raise KeyError(f"key {new.key} already exists")
         self.bib.replace_entry(key, raw)
         self.refresh()
+        self.log.append(("edit", new.key))
         return new.key
 
     # -------------------------------------------------------------- add
@@ -207,9 +223,11 @@ class Core:
             if new.key != replace_key and new.key in self.bib.by_key:
                 raise KeyError(f"key {new.key} already exists")
             self.bib.replace_entry(replace_key, raw)
+            self.log.append(("update", f"{replace_key} → {new.key}" if replace_key != new.key else new.key))
             key = new.key
         else:
             key = self.bib.append_entry(raw)
+            self.log.append(("add", key))
         self.refresh()
         if link_file is not None:
             self.link(key, link_file)
@@ -233,13 +251,112 @@ class Core:
         rel = os.path.relpath(dest, self.cfg.root)
         self.bib.set_field(key, "file", f":{rel}:PDF")
         self.refresh()
+        self.log.append(("link", key))
         return rel
+
+    # --------------------------------------------------------- journals
+    def journal_groups(self):
+        return journals.find_groups(self.bib.entries, self.cfg.journal_names)
+
+    def uniformize(self, choices: list[tuple["journals.Group", str]]) -> int:
+        """Rename journal variants: [(group, target name)].  One atomic write.  Returns #entries changed.
+        A spelled-out journal name being replaced is kept in `fjournal` if the entry has none."""
+        self.reload_if_changed()
+        new_raws: dict[str, str] = {}
+        for g, target in choices:
+            for old, new_val in journals.plan(g, target).items():
+                for k in g.keys[old]:
+                    e = self.bib.by_key.get(k)
+                    if e is None or journals.journal_of(e) != old:
+                        continue
+                    raw = set_field_raw(e, "journal", new_val)
+                    if not journals.is_abbreviated(old) and not e.get("fjournal"):
+                        raw = set_field_raw(parse_entry(raw), "fjournal", e.get("journal"))
+                    new_raws[k] = raw
+        if new_raws:
+            self.bib.replace_many(new_raws)
+            self.refresh()
+            self.log += [("uniformize", t) for _, t in choices]
+        return len(new_raws)
+
+    # -------------------------------------------------------------- git
+    def git_paths(self) -> list[str]:
+        """Files bibrb manages that live in the bib file's repository."""
+        if not self.repo:
+            return []
+        return [p for p in [self.bib.path, self.cfg.export_path] if self.repo.inside(p)]
+
+    def git_dirty(self) -> list[str]:
+        return self.repo.dirty(self.git_paths()) if self.repo else []
+
+    def commit_message(self) -> str:
+        return gitsync.summarize(self.log, os.path.basename(self.bib.path))
+
+    def git_behind(self) -> int | None:
+        return self.repo.behind() if self.repo else None
+
+    def pull(self) -> tuple[bool, str]:
+        """Pull remote changes (only when bibrb's files have no uncommitted changes), then reload."""
+        if not self.repo:
+            return False, "not in a git repository"
+        if self.git_dirty():
+            return False, f"{os.path.basename(self.bib.path)} has uncommitted changes: /commit first, then /pull"
+        r = self.repo.pull()
+        if not r.ok:
+            return False, f"pull failed (nothing changed): {r.message}"
+        self.refresh(rescan=True)
+        return True, r.message
+
+    def commit(self, message: str | None = None, push: bool = False) -> tuple[bool, str]:
+        if not self.repo:
+            return False, f"{self.bib.path} is not in a git repository"
+        r = self.repo.commit(self.git_paths(), message or self.commit_message())
+        if not r.ok:
+            return False, f"commit failed: {r.message}"
+        msgs = [r.message]
+        if r.message != "nothing to commit":
+            self.log.clear()
+        if push:
+            p = self.repo.push()
+            if not p.ok:
+                return False, "\n".join(msgs + [f"push failed: {p.message}"])
+            msgs.append(p.message)
+        return True, "\n".join(msgs)
 
     # ----------------------------------------------------------- export
     def export(self) -> tuple[int, str]:
-        cmd = self.cfg.export_cmd
-        p = subprocess.run(cmd, shell=True, cwd=self.cfg.root, capture_output=True, text=True, timeout=300)
-        return p.returncode, (p.stdout + p.stderr).strip()
+        """Write the cleaned bibliography (config export_*), then run `export_run` if set.
+        Returns (exit code, message)."""
+        self.reload_if_changed()
+        c = self.cfg
+        path = c.export_path
+        try:
+            with open(path, encoding="utf-8") as f:
+                before = f.read()
+        except OSError:
+            before = None
+        res = export.export(self.bib.text, [path], drop=c.export_drop_fields, replace=c.export_replace,
+                            abbreviate=c.export_abbreviate_names, arxiv_note=c.export_arxiv_note)
+        with open(path, encoding="utf-8") as f:
+            after = f.read()
+        if before == after:
+            change = "unchanged"
+        else:
+            old, new = set((before or "").splitlines()), set(after.splitlines())
+            change = f"{len(new - old)} lines new, {len(old - new)} removed"
+        msg = (f"{os.path.relpath(path, c.root)}: {res.entries} entries · {change}\n"
+               f"{res.dropped} fields dropped · {res.notes} arXiv notes · {res.replaced} replacements")
+        if not c.export_run:
+            return 0, msg
+        env = {**os.environ, "BIBRB_EXPORT_FILE": path, "BIBRB_BIB_FILE": self.bib.path}
+        try:
+            p = subprocess.run(c.export_run, shell=True, cwd=c.root, capture_output=True, text=True,
+                               timeout=300, env=env)
+        except subprocess.TimeoutExpired:
+            return 1, msg + f"\n{c.export_run}: timed out"
+        out = (p.stdout + p.stderr).strip()
+        status = "ok" if p.returncode == 0 else f"exit code {p.returncode}"
+        return p.returncode, msg + f"\n$ {c.export_run}: {status}" + (f"\n{out[-600:]}" if out else "")
 
     # ---------------------------------------------------- query helpers
     @staticmethod

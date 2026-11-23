@@ -6,23 +6,44 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 
+from .export import DROP_FIELDS, REPLACE
+
 CONFIG_PATH = os.path.expanduser("~/.config/bibrb/config.toml")
 
-EXAMPLE = """\
-# bibrb configuration
+EXAMPLE = r"""# bibrb configuration
 library     = "~/Literature"           # root; file paths in papers.bib are relative to this
-bibfile     = "papers.bib"             # relative to library
+bibfile     = "papers.bib"             # relative to library, or absolute, e.g. "~/src/bibliography/papers.bib"
+                                       # (keep it in a git repo: bibrb then offers commit + push on quit)
 folders     = ["papers", "books", "RB"]  # where documents live (searched recursively)
 inbox       = true                     # also offer loose files in the library root
 inbox_move  = true                     # when linking a loose file, move it to papers/ with a canonical name
 papers_dir  = "papers"                 # where downloaded arXiv PDFs go
-export_cmd  = "utils/make-all-bibtex"  # run with /export, from the library root
+# /export: cleaned copy of the bib file for LaTeX (built-in version of utils/make-all-bibtex)
+export_file   = "all.bib"              # relative to library (or absolute)
+# shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
+# export_run = "cp all.bib papers-f.bib"
+export_abbreviate_names = true         # Newman, Charles M. -> Newman, C.M.
+export_arxiv_note = true               # arXiv-keyed entries without note get "Preprint, arXiv:<id>"
+# fields to drop (a field is dropped if its name ends with one of these, like grep -v 'name =')
+export_drop_fields = ["issn", "mrclass", "mrnumber", "mrreviewer", "file", "groups", "coden",
+                      "fjournal", "owner", "timestamp", "date", "address"]
+# regex replacements on the output, applied in order
+export_replace = [
+  ['\\textasciitilde *', '~'],
+  ['Comm\. Math\. Phys\.', 'Commun. Math. Phys.'],
+  [' \[Fundamental Principles of Mathematical Sciences\]', ''],
+  [', Hoboken, NJ', ''],
+  ['Springer, Heidelberg', 'Springer'],
+  ['\\_', '_'],
+]
 viewer      = "xdg-open"
 # editor    = "nvim"                   # default: $VISUAL / $EDITOR / vi
 # MathSciNet full search needs a subscription. On a subscribing network it just
 # works; otherwise paste the Cookie header of a logged-in browser session here.
 # Without it, bibrb falls back to the free MR Lookup (max 3 hits).
 mathscinet_cookie = ""
+# /uniformize recommends ISO 4 journal abbreviations; list spellings you prefer instead:
+# journal_names = ["Comm. Math. Phys.", "J. Phys. A"]
 """
 
 
@@ -34,10 +55,16 @@ class Config:
     inbox: bool = True
     inbox_move: bool = True
     papers_dir: str = "papers"
-    export_cmd: str = "utils/make-all-bibtex"
+    export_file: str = "all.bib"
+    export_run: str = ""                   # shell command run after the export
+    export_abbreviate_names: bool = True
+    export_arxiv_note: bool = True
+    export_drop_fields: list[str] = field(default_factory=lambda: list(DROP_FIELDS))
+    export_replace: list[list[str]] = field(default_factory=lambda: [list(r) for r in REPLACE])
     viewer: str = "xdg-open"
     editor: str = ""
     mathscinet_cookie: str = ""
+    journal_names: list[str] = field(default_factory=list)
 
     @property
     def root(self) -> str:
@@ -46,6 +73,14 @@ class Config:
     @property
     def bibpath(self) -> str:
         return os.path.join(self.root, os.path.expanduser(self.bibfile))
+
+    def lib_path(self, p: str) -> str:
+        p = os.path.expanduser(p)
+        return p if os.path.isabs(p) else os.path.join(self.root, p)
+
+    @property
+    def export_path(self) -> str:
+        return self.lib_path(self.export_file)
 
     @property
     def editor_cmd(self) -> str:

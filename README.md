@@ -30,13 +30,29 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 
 Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on disk).
 
+### Filter and sort
+```
+/filter au:Bauerschmidt au:Bodineau y:2015-2024 j:Comm. Math. Phys.
+/sort author        # last name, then year      (also: author desc)
+/sort year desc     # newest first, then last name   (also: year)
+```
+* `au:` every author must match (start of a last name, accents ignored); `au:A, B` works too.
+* `y:` `2020`, `2015-2020`, `2020-`, `-1990`.
+* `j:` Tab autocompletes from the journals in `papers.bib` (with counts). Matching understands
+  abbreviations, so `j:J. Stat. Phys.` also catches `J. Statist. Phys.` and `Journal of Statistical Physics`;
+  several `j:` are OR-ed.
+* Filter and sort stay active (shown above the prompt) and combine with the search text.
+  `/filter` + Tab edits the current filter; `/filter` alone, `/sort default`, or Esc on an empty prompt clears them.
+
 | command | |
 |---|---|
 | `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id), newest first, up to 100 results. With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
 | `/mr <query>` | search MathSciNet (`au:name ti:words y:2020`, or `MR1234567`). |
 | `/files` | documents not linked to any entry. ⏎ links one to an entry; `/arxiv` or `/mr` searches online using the file name, and the new entry is linked to that file. |
 | `/match` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/acceptall 95` accepts everything scoring ≥ 95. |
-| `/export` | runs `utils/make-all-bibtex` (→ `all.bib`) |
+| `/uniformize` | unify spellings of journal names (see below). `/uniformize all` applies every recommendation after one confirmation. |
+| `/commit [msg]` | git: commit the bib file (and push), see below |
+| `/export` | writes the cleaned bibliography for LaTeX (`all.bib`, see below) |
 | `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first) |
 
 ### Keys and duplicates
@@ -52,6 +68,75 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
   Linking one moves it to `papers/Author1-Author2--Title-words.pdf` (set `inbox_move = false` to turn this off).
 * Downloaded arXiv PDFs go to `papers/Author1-Author2-...-Authorn--This-is-the-title.pdf`, with every author listed.
   For an arXiv entry already in the library without a PDF, the add dialog offers to download just the PDF.
+
+### Uniformizing journal names
+`/uniformize` groups variant spellings of the same journal and recommends one name, e.g.
+
+```
+Commun. Math. Phys.  ←  Comm. Math. Phys. (269) · Communications in Mathematical Physics (6)
+J. Stat. Phys.       ←  J. Statist. Phys. (83) · Journal of Statistical Physics (2)
+Ann. Math.           ←  Ann. of Math. (2) (30)
+```
+
+* Recommendations follow **ISO 4** abbreviations: Comm.→Commun., Statist.→Stat., Amer.→Am., Nuclear→Nucl.,
+  and series markers like `(2)` or `(N.S.)` are dropped. If you prefer other spellings, pin them in the config:
+  `journal_names = ["Comm. Math. Phys."]`.
+* Variants are found by abbreviation-aware matching and by MathSciNet's `fjournal`. Names whose
+  full names differ are never merged (Annals of Physics ≠ Annalen der Physik).
+* ⏎ on a journal: accept the recommendation, pick one of the existing variants, or type `/as <name>`. ^s skips it.
+* Only the `journal` field changes. A spelled-out name that gets replaced is kept in `fjournal`
+  if the entry has none. Each step is one atomic write (with `papers.bib.bak`).
+
+### Export
+`/export` is a built-in version of `utils/make-all-bibtex`. It writes `export_file` (default `all.bib`)
+and then runs `export_run`, if set (a shell command, run in the library root; `$BIBRB_EXPORT_FILE` is the
+exported file). For example, `export_run = "cp all.bib papers-f.bib"` keeps `papers-f.bib` (read by
+`utils/mybib.py`) up to date, or `export_run = "./make-website.sh"`. The export file is written with:
+
+* author first names become initials (`Newman, Charles M.` → `Newman, C.M.`);
+* arXiv-keyed entries without a note get `note = "Preprint, arXiv:<id>"`;
+* private fields are dropped (`file`, `groups`, `mrnumber`, `issn`, `fjournal`, `address`, …), along with
+  `crossref` fields that don't name another entry;
+* text replacements are applied (`Comm. Math. Phys.` → `Commun. Math. Phys.`, `\_` → `_`, …).
+
+All of this is configurable (`export_*` in the config, see `bibrb --print-config`). Compared with the
+shell script, the output is identical except that (a) no dangling `,` is left before `}`,
+(b) accented initials are correct (`\'{A}.` instead of `\.`), and (c) broken `crossref` values are removed.
+
+
+## Keeping papers.bib in Git
+A setup where `~/Literature` is a Git repository for the bib files, while Syncthing syncs the documents:
+
+`~/Literature/.gitignore`
+```
+papers/
+books/
+RB/
+*.pdf
+*.djvu
+*.bak
+```
+`~/Literature/.stignore` (Syncthing's ignore file; it is not synced, so create it on every device)
+```
+.git
+*.bib
+```
+
+The bib file can also live in any other repository: set `bibfile` to an absolute path (file links stay
+relative to `library`). Whenever the bib file is inside a Git repo:
+
+* **on start**, bibrb fetches and, if another machine pushed changes, offers to **pull** them (also: `/pull`).
+  Pulling is refused while `papers.bib` has uncommitted changes, so it can never end up with conflict markers;
+* the header shows `⎇ uncommitted` / `⎇ committed`; `/commit [message]` commits and optionally pushes;
+* **on quit** (`/quit`, `^c ^c`, `^q`) with uncommitted changes: commit and push / commit only / quit anyway.
+
+Details:
+* Only the bib file and the export file (if it is in the same repo) are committed, with a message generated
+  from the session (`bibrb: add 2609.28091; link MR4914062`). Anything else you have staged is left alone.
+* If the push is rejected because the remote moved on, bibrb rebases onto it and pushes again; edits to
+  different entries merge cleanly. On a real conflict (the same entry edited on two machines) the rebase is
+  aborted: your commit stays local, nothing is lost, and you resolve it with `git pull --rebase`.
+* Push and fetch never ask for a password (SSH agent / credential helper only); failures are shown, not hung on.
 
 ## MathSciNet access
 Full search uses the MathSciNet API and needs a subscription: it works on a

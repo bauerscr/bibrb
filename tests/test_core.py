@@ -47,7 +47,7 @@ def core(tmp_path):
     (tmp_path / "papers.bib").write_text(BIB)
     (tmp_path / "export.sh").write_text("#!/bin/sh\necho exported\n")
     os.chmod(tmp_path / "export.sh", 0o755)
-    cfg = Config(library=str(tmp_path), folders=["papers", "books"], export_cmd="./export.sh")
+    cfg = Config(library=str(tmp_path), folders=["papers", "books"], export_run="./export.sh")
     return Core(cfg)
 
 
@@ -104,7 +104,8 @@ def test_delete_edit_export(core):
         core.replace_raw("MR1", raw.replace("{MR1,", "{2301.00001,"))
     core.delete("MR1")
     assert "MR1" not in core.bib.by_key
-    assert core.export() == (0, "exported")
+    code, msg = core.export()
+    assert code == 0 and msg.endswith("ok\nexported") and os.path.exists(os.path.join(core.cfg.root, "all.bib"))
 
 
 def test_queries(core):

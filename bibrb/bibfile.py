@@ -335,6 +335,21 @@ class BibFile:
             text = self.text[:e.start] + new_raw.strip() + self.text[e.end:]
         self._write(text)
 
+    def replace_many(self, new_raws: dict[str, str]):
+        """Replace several entries in one atomic write: {key: new raw text}."""
+        self.reload_if_changed()
+        for k, raw in new_raws.items():
+            if k not in self.by_key:
+                raise KeyError(k)
+            parse_entry(raw)  # validate
+        out, pos = [], 0
+        for e in sorted((self.by_key[k] for k in new_raws), key=lambda e: e.start):
+            out.append(self.text[pos:e.start])
+            out.append(new_raws[e.key].strip())
+            pos = e.end
+        out.append(self.text[pos:])
+        self._write("".join(out))
+
     def append_entry(self, raw: str) -> str:
         """Append a new entry (before a trailing JabRef @Comment if present). Returns key."""
         self.reload_if_changed()

@@ -24,6 +24,8 @@ from . import config as configmod
 from . import latex
 from .bibfile import BibParseError, Entry
 from .core import Core
+from .journals import Group as JGroup
+from . import filters as flt
 from .pdfs import DocFile
 from .sources import Hit
 from .sources import arxiv
@@ -53,8 +55,12 @@ class Command:
 
 
 COMMANDS = [
+    Command("filter", "[au: y: j:]", "filter by author, year, journal (tab completes; empty clears)", ("f",)),
+    Command("sort", "[author|year]", "sort by last name then year, or year then last name"),
     Command("arxiv", "[query]", "search arXiv (empty: use selected entry / file)", ("a",)),
     Command("mr", "[query]", "search MathSciNet (au: ti: y:, or MR number)", ("mathscinet", "m")),
+    Command("uniformize", "[all]", "unify spellings of journal names (recommends ISO 4)", ("journals",)),
+    Command("as", "<journal>", "uniformize: use this name for the selected journal"),
     Command("files", "", "documents not linked to any entry"),
     Command("match", "", "suggest entry ↔ file links for unlinked PDFs"),
     Command("library", "", "back to the library", ("lib", "l")),
@@ -66,12 +72,21 @@ COMMANDS = [
     Command("copy", "", "copy the citation key                          ^y"),
     Command("unlink", "", "remove the file field of the selected entry"),
     Command("delete", "", "delete the selected entry (asks first)"),
-    Command("export", "", "run make-all-bibtex → all.bib"),
+    Command("export", "", "write the cleaned bibliography (config: export_file) for LaTeX"),
     Command("reload", "", "re-read papers.bib and rescan document folders  ^r"),
     Command("help", "", "keys and commands", ("?",)),
-    Command("quit", "", "exit", ("q", "exit")),
+    Command("commit", "[message]", "git: commit papers.bib (and push)"),
+    Command("pull", "", "git: get changes pushed from other machines"),
+    Command("quit", "", "exit (offers to commit and push first)", ("q", "exit")),
 ]
 CMD_BY_NAME = {n: c for c in COMMANDS for n in (c.name, *c.alias)}
+
+
+@dataclass
+class Completion:
+    label: str
+    insert: str | None   # full new prompt text, None = not insertable (just a hint)
+    detail: str = ""
 
 MODE_LABEL = {
     "library": "",
@@ -79,6 +94,7 @@ MODE_LABEL = {
     "mr": "MathSciNet",
     "files": "files",
     "match": "match",
+    "journals": "journals",
     "cmd": "",
 }
 PLACEHOLDER = {
@@ -87,6 +103,7 @@ PLACEHOLDER = {
     "mr": "Search MathSciNet — au:name ti:words y:2020, or an MR number",
     "files": "Filter unlinked documents",
     "match": "Filter suggestions",
+    "journals": "Filter journals",
 }
 
 
@@ -260,6 +277,10 @@ class Help(ModalScreen):
             t.append(d + "\n")
         t.append("\nFilters\n", style=f"bold {CORAL}")
         t.append("  +pdf  has a file    -pdf  no file    !pdf  file missing on disk\n")
+        t.append("  /filter au:Bauerschmidt au:Bodineau y:2020-2024 j:Comm. Math. Phys.\n")
+        t.append("      authors must all match · y:2020, 2020-, -1990 · several j: are OR-ed · tab completes\n",
+                 style=MUTED)
+        t.append("  /sort author | author desc | year | year desc | default\n")
         t.append("\nCommands\n", style=f"bold {CORAL}")
         for c in COMMANDS:
             t.append(f"  /{c.name:<9}", style="bold")
@@ -308,6 +329,10 @@ class Main(Screen):
         self._cand_cache: dict[str, list] = {}
         self._preview_timer = None
         self._dup_cache: dict = {}
+        self.filter = flt.Filter()
+        self.sort: tuple[str, bool] | None = None
+        self.journal_groups: list[JGroup] = []
+        self._anchor = None   # last selected entry / file / group (survives typing a /command)
 
     # ---------------------------------------------------------- layout
     def compose(self) -> ComposeResult:
@@ -317,6 +342,7 @@ class Main(Screen):
             with VerticalScroll(id="preview"):
                 yield Static(id="preview-body")
         yield Static(id="busy")
+        yield Static(id="status")
         with Horizontal(id="prompt"):
             yield Static(id="chip")
             yield Static("›", id="caret")
@@ -330,6 +356,8 @@ class Main(Screen):
         self.set_interval(0.1, self._tick)
         self.update_header()
         self.set_mode("library")
+        if self.core.repo:
+            self._remote_check_worker()
         if self.core.bib.errors:
             self.notify(f"{len(self.core.bib.errors)} entries could not be parsed: {self.core.bib.errors[0]}",
                         severity="warning", timeout=10)
@@ -361,7 +389,38 @@ class Main(Screen):
             t.append(" missing  ", style=MUTED)
         t.append(f"{s['unlinked_files']}", style=YELLOW)
         t.append(" unlinked files", style=MUTED)
+        if self.core.repo:
+            dirty = self.core.git_dirty()
+            t.append("  ·  ", style=MUTED)
+            t.append("⎇ uncommitted" if dirty else "⎇ committed", style=YELLOW if dirty else MUTED)
         self.query_one("#header", Static).update(t)
+
+    def completions(self, q: str) -> list[Completion]:
+        name, _, arg = q[1:].partition(" ")
+        cmd = "/" + CMD_BY_NAME[name.lower()].name + " "
+        if CMD_BY_NAME[name.lower()].name == "sort":
+            a = arg.strip().lower()
+            return [Completion(k, cmd + k, d) for k, d in flt.SORTS.items() if not a or k.startswith(a)]
+        return [Completion(lab, None if new == "" and lab != "clear" else cmd + new, det)
+                for lab, new, det in flt.complete(arg, self.core.journals, self.core.authors)]
+
+    def update_status(self):
+        st = self.query_one("#status", Static)
+        show = self.mode == "library" and (self.filter.active or self.sort is not None)
+        st.display = show
+        if not show:
+            return
+        t = Text()
+        if self.filter.active:
+            t.append("⧩ ", style=f"bold {CORAL}")
+            t.append(self.filter.describe(), style=CORAL)
+            t.append("   ")
+        if self.sort is not None:
+            t.append("⇅ ", style=f"bold {CORAL}")
+            t.append(flt.describe_sort(self.sort), style=CORAL)
+            t.append("   ")
+        t.append("esc on empty prompt clears", style=MUTED)
+        st.update(t)
 
     def update_hints(self):
         h = {
@@ -370,8 +429,11 @@ class Main(Screen):
             "mr": "⏎ search · ⏎ again to add selected · ^o MathSciNet page · esc back",
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
             "match": "⏎ accept link · ^s skip · ^o open file · /acceptall 95 · esc back",
+            "journals": "⏎ choose name · /as <name> custom · ^s skip · /uniformize all · esc back",
             "cmd": "⏎ run · tab complete · esc cancel",
         }[self.effective_mode]
+        if self.effective_mode == "cmd" and isinstance(self.selected(), Completion):
+            h = "tab complete · ⏎ apply · ↑↓ choose · esc cancel"
         if self.mode in ("arxiv", "mr") and self.pending_file:
             h = f"adding for file: {self.pending_file.name} · " + h
         self.query_one("#hint-left", Static).update(Text(h, style=MUTED))
@@ -415,7 +477,11 @@ class Main(Screen):
     def refresh_list(self, keep: object = None):
         q = self.input.value
         mode = self.effective_mode
-        if mode == "cmd":
+        if mode == "cmd" and " " in q and CMD_BY_NAME.get(q[1:].split(" ")[0].lower()) in (
+                CMD_BY_NAME["filter"], CMD_BY_NAME["sort"]):
+            items = self.completions(q)
+            self.items, self.total = items, len(items)
+        elif mode == "cmd":
             name = q[1:].split(" ")[0].lower()
             items = [c for c in COMMANDS if c.name.startswith(name) or any(a.startswith(name) for a in c.alias)]
             if name in CMD_BY_NAME and CMD_BY_NAME[name] in items:
@@ -423,7 +489,7 @@ class Main(Screen):
                 items.insert(0, CMD_BY_NAME[name])
             self.items, self.total = items, len(items)
         elif mode == "library":
-            self.items, self.total = self.core.search(q, limit=1_000_000)
+            self.items, self.total = self.core.search(q, limit=1_000_000, flt=self.filter, sort=self.sort)
         elif mode in ("arxiv", "mr"):
             self.items = self.hits[mode]
             self.total = len(self.items)
@@ -433,6 +499,11 @@ class Main(Screen):
             terms = latex.normalize(q).split()
             self.items = [d for d in files if all(t in latex.normalize(d.rel) for t in terms)]
             self.total = len(self.items)
+        elif mode == "journals":
+            terms = latex.normalize(q).split()
+            self.items = [g for g in self.journal_groups
+                          if all(t in latex.normalize(" ".join(g.variants) + " " + g.target) for t in terms)]
+            self.total = len(self.items)
         elif mode == "match":
             terms = latex.normalize(q).split()
             self.items = [p for p in self.match_pairs
@@ -441,22 +512,28 @@ class Main(Screen):
         idx = 0
         if keep is not None:
             for i, x in enumerate(self.items):
-                if x is keep or (isinstance(x, Entry) and isinstance(keep, str) and x.key == keep):
+                if x is keep or (isinstance(x, Entry) and (
+                        (isinstance(keep, str) and x.key == keep) or (isinstance(keep, Entry) and x.key == keep.key))):
                     idx = i
                     break
         self.results.set_empty("⏎ to search" if mode in ("arxiv", "mr") else
                                ("working…" if mode == "match" and self.busy_msg else "no matches"))
         self.results.set_items(self.items, idx)
         self.update_hints()
+        self.update_status()
 
     def on_resize(self, ev):
         self.query_one("#preview").display = self.size.width >= 100
 
     def render_item(self, x, width: int) -> Text:
         t = Text(no_wrap=True, overflow="ellipsis")
-        if isinstance(x, Command):
+        if isinstance(x, Completion):
+            t.append(f"{x.label}", style=f"bold {CORAL}" if x.insert is not None else MUTED)
+            if x.detail:
+                t.append(f"  {x.detail}", style=MUTED)
+        elif isinstance(x, Command):
             t.append(f"/{x.name:<10}", style=f"bold {CORAL}")
-            t.append(f"{x.args:<9}", style=MUTED)
+            t.append(f"{x.args:<14}", style=MUTED)
             t.append(x.help, style=MUTED)
         elif isinstance(x, Entry):
             st = self.core.status.get(x.key)
@@ -475,6 +552,11 @@ class Main(Screen):
         elif isinstance(x, DocFile):
             t.append("⇣ " if x.folder == "" else "  ", style=YELLOW)
             t.append(x.rel, style="" if x.folder else YELLOW)
+        elif isinstance(x, JGroup):
+            t.append(f"{x.n_change:4} ", style=YELLOW)
+            t.append(x.target, style=f"bold {CORAL}")
+            t.append("  ←  ", style=MUTED)
+            t.append(" · ".join(v for v, _ in x.variants.most_common() if v != x.target), style=MUTED)
         elif isinstance(x, tuple):
             e, d, s = x
             t.append(f"{s:3.0f} ", style=GREEN if s >= 95 else (YELLOW if s >= 85 else MUTED))
@@ -490,6 +572,9 @@ class Main(Screen):
 
     @on(VList.Highlighted, "#results")
     def _highlighted(self, ev):
+        # remember the real selection: while a /command is typed the list shows the menu instead
+        if ev.item is not None and not isinstance(ev.item, (Command, Completion)):
+            self._anchor = ev.item
         # debounce: the preview (syntax highlighting, PDF guesses) is the slow part
         if self._preview_timer is not None:
             self._preview_timer.stop()
@@ -516,6 +601,8 @@ class Main(Screen):
             body.update(self.preview_hit(x))
         elif isinstance(x, DocFile):
             body.update(self.preview_file(x))
+        elif isinstance(x, JGroup):
+            body.update(self.preview_group(x))
         elif isinstance(x, tuple):
             e, d, s = x
             body.update(Group(Text.assemble(("Suggested link  ", f"bold {CORAL}"), (f"{s:.0f}%\n", MUTED)),
@@ -589,6 +676,30 @@ class Main(Screen):
         parts += [Text(""), self._bib_syntax(h.bibtex)]
         return Group(*parts)
 
+    def preview_group(self, g: JGroup, hints: bool = True):
+        t = Text()
+        t.append("Recommended  ", style=MUTED)
+        t.append(g.target + "\n", style=f"bold {CORAL}")
+        if g.target not in g.variants:
+            t.append("(new spelling — ISO 4 form of the most common variant)\n", style=MUTED)
+        t.append(f"\n{g.n_change} entries would change\n\n", style=YELLOW)
+        for v, c in g.variants.most_common():
+            mark, style = ("✓ ", GREEN) if v == g.target else ("→ ", YELLOW)
+            t.append(mark, style=style)
+            t.append(f"{v}", style="bold" if v == g.target else "")
+            t.append(f"  ({c})\n", style=MUTED)
+            for k in g.keys[v][:3]:
+                e = self.core.bib.by_key.get(k)
+                if e:
+                    t.append(f"     {latex.short_authors(e.last_names)} {e.year}  ", style=BLUE)
+                    t.append(_ellip(e.title, 60) + "\n", style=MUTED)
+            if len(g.keys[v]) > 3:
+                t.append(f"     … {len(g.keys[v]) - 3} more\n", style=MUTED)
+        if hints:
+            t.append("\n⏎ choose name · /as <name> custom · ^s skip · /uniformize all\n", style=MUTED)
+        t.append("Spelled-out names that get replaced are kept in fjournal.", style=MUTED)
+        return t
+
     def preview_file(self, d: DocFile):
         t = Text()
         t.append(d.name + "\n", style="bold")
@@ -653,6 +764,8 @@ class Main(Screen):
             self.pick_entry_for_file(x)
         elif isinstance(x, tuple):
             self.accept_match(x)
+        elif isinstance(x, JGroup):
+            self.choose_journal(x)
 
     def action_move(self, d: int):
         self.results.move(d)
@@ -666,6 +779,10 @@ class Main(Screen):
                 self.refresh_list()
         elif self.mode != "library":
             self.set_mode("library")
+        elif self.filter.active or self.sort is not None:
+            self.filter, self.sort = flt.Filter(), None
+            self.notify("filter and sort cleared", timeout=1.5)
+            self.refresh_list()
 
     def action_ctrl_c(self):
         if self.input.value:
@@ -673,18 +790,24 @@ class Main(Screen):
             return
         now = time.monotonic()
         if now - self._last_ctrl_c < 1.5:
-            self.app.exit()
+            self.request_quit()
         else:
             self._last_ctrl_c = now
             self.notify("Press ^c again to exit", timeout=1.5)
 
     def action_complete(self):
         q = self.input.value
-        if q.startswith("/") and " " not in q:
-            x = self.selected()
-            if isinstance(x, Command):
-                self.input.value = f"/{x.name} "
-                self.input.cursor_position = len(self.input.value)
+        x = self.selected()
+        new = None
+        if q.startswith("/") and " " not in q and isinstance(x, Command):
+            new = f"/{x.name} "
+            if x.name == "filter" and self.filter.active:
+                new += self.filter.describe() + " "   # edit the current filter
+        elif isinstance(x, Completion) and x.insert is not None:
+            new = x.insert
+        if new is not None:
+            self.input.value = new
+            self.input.cursor_position = len(new)
 
     # ---------------------------------------------------------- commands
     def run_command(self, q: str):
@@ -704,8 +827,17 @@ class Main(Screen):
         arg = arg.strip()
         with self.input.prevent(Input.Changed):
             self.input.value = ""
+        self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n in ("arxiv", "mr"):
+        if n == "uniformize":
+            self.start_uniformize(all_=arg.lower() == "all")
+        elif n == "as":
+            self.journal_as(arg)
+        elif n == "filter":
+            self.apply_filter(arg)
+        elif n == "sort":
+            self.apply_sort(arg)
+        elif n in ("arxiv", "mr"):
             self.start_online(n, arg)
         elif n == "files":
             self.set_mode("files")
@@ -718,25 +850,258 @@ class Main(Screen):
         elif n == "broken":
             self.set_mode("library", "!pdf ")
         elif n == "link":
-            self.refresh_list(); self.action_link()
+            self.action_link()
         elif n == "open":
-            self.refresh_list(); self.action_open()
+            self.action_open()
         elif n == "edit":
-            self.refresh_list(); self.action_edit()
+            self.action_edit()
         elif n == "copy":
-            self.refresh_list(); self.action_copy()
+            self.action_copy()
         elif n == "unlink":
-            self.refresh_list(); self.unlink_selected()
+            self.unlink_selected()
         elif n == "delete":
-            self.refresh_list(); self.delete_selected()
+            self.delete_selected()
         elif n == "export":
-            self.refresh_list(); self.export()
+            self.export()
         elif n == "reload":
             self.action_reload()
         elif n == "help":
-            self.refresh_list(); self.app.push_screen(Help())
+            self.app.push_screen(Help())
+        elif n == "commit":
+            self.commit_dialog(arg)
+        elif n == "pull":
+            self.start_pull()
         elif n == "quit":
+            self.request_quit()
+
+    # git -----------------------------------------------------------------
+    def _git_body(self, message: str) -> Text:
+        t = Text()
+        repo = self.core.repo
+        t.append(f"{repo.top.replace(os.path.expanduser('~'), '~')}", style=BLUE)
+        info = repo.branch_info()
+        if info:
+            t.append(f"  ({info})", style=MUTED)
+        t.append("\n\n")
+        for p in self.core.git_dirty():
+            t.append("M ", style=YELLOW)
+            t.append(os.path.relpath(p, repo.top) + "\n")
+        t.append("\n" + message + "\n", style="")
+        return t
+
+    def commit_dialog(self, message: str = ""):
+        if not self.core.repo:
+            self.notify(f"{self.core.cfg.bibpath} is not in a git repository "
+                        "(set bibfile in the config to a file inside a repo)", severity="warning", timeout=6)
+            return
+        if not self.core.git_dirty():
+            self.notify("nothing to commit", timeout=2)
+            return
+        msg = message or self.core.commit_message()
+        self.app.push_screen(
+            Choice("Commit to git", self._git_body(msg),
+                   [("Commit and push", "push"), ("Commit only", "commit"), ("Cancel", None)]),
+            lambda c: c and self._run_git(msg, push=(c == "push"), quit_after=False))
+
+    @work(thread=True, exclusive=True, group="git-check")
+    def _remote_check_worker(self):
+        n = self.core.git_behind()
+        if n:
+            self.app.call_from_thread(self._offer_pull, n)
+
+    def _offer_pull(self, n: int):
+        name = os.path.basename(self.core.bib.path)
+        if self.core.git_dirty():
+            self.notify(f"the remote has {n} new commit(s), but {name} has uncommitted changes here: "
+                        "/commit, then /pull", title="git", severity="warning", timeout=12)
+            return
+        self.app.push_screen(
+            Choice(f"{name} is {n} commit(s) behind the remote",
+                   Text("Changes were pushed from another machine. Pull them before editing,\n"
+                        "so you don't work on a stale file.", style=MUTED),
+                   [("Pull now", True), ("Not now", False)]),
+            lambda ok: ok and self.start_pull())
+
+    def start_pull(self):
+        if not self.core.repo:
+            self.notify("not in a git repository", severity="warning")
+            return
+        self.busy_msg = "Pulling…"
+        self._pull_worker()
+
+    @work(thread=True, exclusive=True, group="git")
+    def _pull_worker(self):
+        ok, out = self.core.pull()
+        self.app.call_from_thread(self._pull_done, ok, out)
+
+    def _pull_done(self, ok: bool, out: str):
+        self.busy_msg = ""
+        self.after_change(keep=self._sel_key())
+        self.notify(out, title="git pull", severity="information" if ok else "error", timeout=6 if ok else 12)
+
+    def request_quit(self):
+        """Quit, but first offer to commit / push uncommitted changes of the bib file."""
+        if not self.core.repo or not self.core.git_dirty():
             self.app.exit()
+            return
+        msg = self.core.commit_message()
+
+        def done(c):
+            if c is None:
+                return
+            if c == "quit":
+                self.app.exit()
+            else:
+                self._run_git(msg, push=(c == "push"), quit_after=True)
+        self.app.push_screen(
+            Choice(f"Uncommitted changes in {os.path.basename(self.core.bib.path)}", self._git_body(msg),
+                   [("Commit and push, then quit", "push"), ("Commit, then quit", "commit"),
+                    ("Quit without committing", "quit"), ("Cancel", None)]), done)
+
+    def _run_git(self, msg: str, push: bool, quit_after: bool):
+        self.busy_msg = "Committing and pushing…" if push else "Committing…"
+        self._git_worker(msg, push, quit_after)
+
+    @work(thread=True, exclusive=True, group="git")
+    def _git_worker(self, msg: str, push: bool, quit_after: bool):
+        try:
+            ok, out = self.core.commit(msg, push=push)
+        except Exception as ex:  # noqa: BLE001
+            ok, out = False, str(ex)
+        self.app.call_from_thread(self._git_done, ok, out, quit_after)
+
+    def _git_done(self, ok: bool, out: str, quit_after: bool):
+        self.busy_msg = ""
+        self.update_header()
+        if ok:
+            if quit_after:
+                self.app.exit(message=out)
+                return
+            self.notify(out, title="git", timeout=5)
+            return
+        if quit_after:
+            self.app.push_screen(Choice("Git problem", Text(out, style=RED),
+                                        [("Quit anyway", True), ("Stay", False)]),
+                                 lambda q: q and self.app.exit(message=out))
+        else:
+            self.notify(out, title="git", severity="error", timeout=12)
+
+    # journals ------------------------------------------------------------
+    def start_uniformize(self, all_: bool = False):
+        self.busy_msg = "Comparing journal names…"
+        self._journal_worker(all_)
+
+    @work(thread=True, exclusive=True, group="journals")
+    def _journal_worker(self, all_: bool):
+        groups = self.core.journal_groups()
+        self.app.call_from_thread(self._journals_ready, groups, all_)
+
+    def _journals_ready(self, groups, all_):
+        self.busy_msg = ""
+        self.journal_groups = groups
+        self.set_mode("journals", "")
+        n = sum(g.n_change for g in groups)
+        self.notify(f"{len(groups)} journals with variant spellings · {n} entries" if groups
+                    else "journal names are already uniform", timeout=4)
+        if all_ and groups:
+            self.uniformize_all()
+
+    def choose_journal(self, g: JGroup):
+        choices = [(f"Rename {g.n_change} entries to  {g.target}" +
+                    "  (recommended)", g.target)]
+        for v, c in g.variants.most_common():
+            if v != g.target:
+                n = sum(cc for vv, cc in g.variants.items() if vv != v)
+                choices.append((f"Use  {v}  instead (renames {n})", v))
+        choices += [("Other name…  (type /as <name>)", "__custom__"), ("Skip this journal", "__skip__"),
+                    ("Cancel", None)]
+
+        def done(target):
+            if target is None:
+                return
+            if target == "__skip__":
+                self.action_skip()
+            elif target == "__custom__":
+                with self.input.prevent(Input.Changed):
+                    self.input.value = f"/as {g.target}"
+                    self.input.cursor_position = len(self.input.value)
+                self.refresh_list(keep=g)
+            else:
+                self._apply_journals([(g, target)])
+        self.app.push_screen(Choice("Uniformize journal name", self.preview_group(g, hints=False), choices), done)
+
+    def journal_as(self, name: str):
+        g = self.selected() if self.mode == "journals" else None
+        if not isinstance(g, JGroup):
+            self.notify("/as works in /uniformize: select a journal first", severity="warning")
+            return
+        if not name.strip():
+            self.notify("usage: /as Commun. Math. Phys.", severity="warning")
+            return
+        self._apply_journals([(g, name.strip())])
+
+    def _apply_journals(self, choices):
+        try:
+            n = self.core.uniformize(choices)
+        except Exception as ex:  # noqa: BLE001
+            self.notify(str(ex), title="uniformize failed", severity="error", timeout=8)
+            return
+        done = {id(g) for g, _ in choices}
+        i = self.results.cursor or 0
+        self.journal_groups = [g for g in self.journal_groups if id(g) not in done]
+        self._cand_cache.clear()
+        self.update_header()
+        if self.mode != "journals":
+            self.set_mode("journals", "")
+        self.refresh_list()
+        self.results.cursor = i
+        what = choices[0][1] if len(choices) == 1 else f"{len(choices)} journals"
+        self.notify(f"{n} entries → {what}", title="papers.bib", timeout=4)
+
+    def uniformize_all(self):
+        gs = list(self.journal_groups)
+        n = sum(g.n_change for g in gs)
+        body = Text()
+        for g in gs[:60]:
+            body.append(f"{g.n_change:4} ", style=YELLOW)
+            body.append(g.target, style=f"bold {CORAL}")
+            body.append("  ←  " + " · ".join(v for v in g.variants if v != g.target) + "\n", style=MUTED)
+        if len(gs) > 60:
+            body.append(f"… and {len(gs) - 60} more\n", style=MUTED)
+        self.app.push_screen(
+            Choice(f"Apply all {len(gs)} recommendations ({n} entries)?", body,
+                   [("Apply all", True), ("Review one by one", False)]),
+            lambda ok: ok and self._apply_journals([(g, g.target) for g in gs]))
+
+    def apply_filter(self, arg: str):
+        if arg.lower() == "clear":
+            arg = ""
+        try:
+            f = flt.Filter.parse(arg)
+        except ValueError as ex:
+            self.notify(str(ex), title="/filter", severity="error")
+            with self.input.prevent(Input.Changed):
+                self.input.value = f"/filter {arg}"
+                self.input.cursor_position = len(self.input.value)
+            return
+        self.filter = f
+        if self.mode != "library":
+            self.set_mode("library")
+        else:
+            self.refresh_list()
+        if f.active:
+            self.notify(f"{self.total} entries match", timeout=2)
+
+    def apply_sort(self, arg: str):
+        try:
+            self.sort = flt.parse_sort(arg) if arg else None
+        except ValueError as ex:
+            self.notify(str(ex), title="/sort", severity="error")
+            return
+        if self.mode != "library":
+            self.set_mode("library")
+        else:
+            self.refresh_list()
 
     # ---------------------------------------------------------- actions
     def _sel_entry(self) -> Entry | None:
@@ -1104,6 +1469,12 @@ class Main(Screen):
 
     def action_skip(self):
         x = self.selected()
+        if self.mode == "journals" and isinstance(x, JGroup):
+            i = self.results.cursor or 0
+            self.journal_groups = [g for g in self.journal_groups if g is not x]
+            self.refresh_list()
+            self.results.cursor = i
+            return
         if self.mode == "match" and isinstance(x, tuple):
             i = self.results.cursor or 0
             self.match_pairs = [q for q in self.match_pairs if q is not x]
@@ -1145,7 +1516,8 @@ class Main(Screen):
 
     # export ----------------------------------------------------------------
     def export(self):
-        self.busy_msg = f"Running {self.core.cfg.export_cmd}…"
+        c = self.core.cfg
+        self.busy_msg = f"Exporting to {c.export_file}…" + (f" then {c.export_run}" if c.export_run else "")
         self._export_worker()
 
     @work(thread=True, exclusive=True, group="export")
@@ -1173,6 +1545,7 @@ class BibApp(App):
     #results { width: 1fr; height: 1fr; padding: 0 1 0 1; }
     #preview { width: 44%; border-left: solid #2e2e2e; padding: 0 1 0 2; scrollbar-size-vertical: 1; }
     #busy { height: 1; padding: 0 1; display: none; }
+    #status { height: 1; padding: 0 1; display: none; }
     #prompt { height: 3; border: round #555555; padding: 0 1; margin: 0 0 0 0; }
     #prompt:focus-within { border: round #888888; }
     #chip { width: auto; height: 1; margin: 0 1 0 0; }
@@ -1207,6 +1580,15 @@ class BibApp(App):
         self.register_theme(THEME)
         self.theme = "bibrb"
         self.push_screen(Main(self.core))
+
+    async def action_quit(self):
+        # ^q: route through the commit-before-quit check
+        for scr in self.screen_stack:
+            if isinstance(scr, Main):
+                if self.screen is scr:
+                    scr.request_quit()
+                return
+        self.exit()
 
 
 def main():
