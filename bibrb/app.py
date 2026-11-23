@@ -26,6 +26,7 @@ from .bibfile import BibParseError, Entry
 from .core import Core
 from .journals import Group as JGroup
 from . import eprints as ep
+from . import versions as vers
 from .duplicates import DupGroup
 from .lookup import RateLimit
 from .lookup import Finder, Proposal
@@ -76,6 +77,7 @@ COMMANDS = [
     Command("edit", "", "edit the selected entry in $EDITOR             ^e"),
     Command("copy", "", "copy the citation key                          ^y"),
     Command("download", "", "download the PDF of the selected entry (DOI, else arXiv)"),
+    Command("versions", "[words]", "check linked arXiv PDFs for newer arXiv versions and replace them"),
     Command("eprints", "[words]", "find missing arXiv ids (eprint) for entries: MathSciNet, then arXiv"),
     Command("unlink", "", "remove the file field of the selected entry"),
     Command("delete", "", "delete the selected entry (asks first; also: Del on an empty prompt)"),
@@ -106,6 +108,7 @@ MODE_LABEL = {
     "find": "find",
     "dups": "duplicates",
     "eprints": "arXiv ids",
+    "versions": "versions",
     "cmd": "",
 }
 PLACEHOLDER = {
@@ -118,6 +121,7 @@ PLACEHOLDER = {
     "find": "Filter documents",
     "dups": "Filter duplicates",
     "eprints": "Filter entries",
+    "versions": "Filter entries",
 }
 
 
@@ -353,6 +357,7 @@ class Main(Screen):
         self.proposals: list[Proposal] = []
         self.dup_groups: list[DupGroup] = []
         self.eprint_props: list[ep.EprintProposal] = []
+        self.version_checks: list[vers.VersionCheck] = []
         self._finder: Finder | None = None
         self._find_cancel = False
         self._find_current: Proposal | None = None
@@ -453,6 +458,7 @@ class Main(Screen):
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
             "match": "⏎ accept link · ^s skip · ^o open file · /acceptall 95 · esc back",
             "journals": "⏎ choose name · /as <name> custom · ^s skip · /uniformize all · esc back",
+            "versions": "⏎ download newer version and replace · ^o open arXiv page · ^s skip · /acceptall update all · esc back",
             "eprints": "⏎ add arXiv id · ^s skip · ^o open arXiv page · /acceptall add all found · esc stop/back",
             "dups": "⏎ choose which to keep · ^s not duplicates · /acceptall merge ■ groups · esc back",
             "find": "⏎ add / link · ^s skip · ^o open file · /mr /arxiv by hand · /acceptall 95 · esc stop/back",
@@ -524,6 +530,14 @@ class Main(Screen):
             files.sort(key=lambda d: (d.folder != "", d.rel.lower()))
             terms = latex.normalize(q).split()
             self.items = [d for d in files if all(t in latex.normalize(d.rel) for t in terms)]
+            self.total = len(self.items)
+        elif mode == "versions":
+            terms = latex.normalize(q).split()
+            by = self.core.bib.by_key
+            order = {"newer": 0, "pending": 1, "error": 2, "current": 3}
+            self.items = sorted((c for c in self.version_checks if c.key in by and all(
+                t in latex.normalize(c.key + " " + by[c.key].title) for t in terms)),
+                key=lambda c: order[c.status])
             self.total = len(self.items)
         elif mode == "eprints":
             terms = latex.normalize(q).split()
@@ -597,6 +611,15 @@ class Main(Screen):
         elif isinstance(x, DocFile):
             t.append("⇣ " if x.folder == "" else "  ", style=YELLOW)
             t.append(x.rel, style="" if x.folder else YELLOW)
+        elif isinstance(x, vers.VersionCheck):
+            e = self.core.bib.by_key.get(x.key)
+            icon, style = {"pending": ("·", MUTED), "newer": ("↑", GREEN), "current": ("✓", MUTED),
+                           "error": ("!", RED)}[x.status]
+            t.append(f"{icon} ", style=style)
+            t.append(f"{_ellip(x.key, 16):<16} ", style=CORAL if x.status == "newer" else MUTED)
+            t.append(f"{x.arxiv:<16} ", style=MUTED)
+            t.append(f"{x.label:<10} ", style=f"bold {GREEN}" if x.status == "newer" else MUTED)
+            t.append(e.title if e else "", style="" if x.status == "newer" else MUTED)
         elif isinstance(x, ep.EprintProposal):
             e = self.core.bib.by_key.get(x.key)
             icon, style = {"pending": ("·", MUTED), "found": ("+", GREEN), "none": ("–", MUTED),
@@ -688,6 +711,21 @@ class Main(Screen):
             body.update(self.preview_proposal(x))
         elif isinstance(x, DupGroup):
             body.update(self.preview_dups(x))
+        elif isinstance(x, vers.VersionCheck):
+            e = self.core.bib.by_key.get(x.key)
+            t = Text()
+            t.append(f"arXiv:{x.arxiv}\n", style=f"bold {CORAL}")
+            t.append(f"your PDF: v{x.local}   {os.path.relpath(x.path, self.core.cfg.root)}\n")
+            if x.latest:
+                t.append(f"latest:   v{x.latest}   ({x.latest_date})\n", style=GREEN if x.status == "newer" else "")
+            if x.status == "newer":
+                t.append("\n⏎ download v" + str(x.latest) + " and replace the PDF (same file name; "
+                         "the old version goes to the trash)\n", style=MUTED)
+                if e and x.latest_title and latex.normalize(x.latest_title) != latex.normalize(e.title):
+                    t.append(f"\nthe title changed:\n  {x.latest_title}\n", style=YELLOW)
+            elif x.status == "current":
+                t.append("\nup to date\n", style=MUTED)
+            body.update(Group(t, Text(""), self.preview_entry(e)) if e else t)
         elif isinstance(x, ep.EprintProposal):
             e = self.core.bib.by_key.get(x.key)
             t = Text()
@@ -913,6 +951,11 @@ class Main(Screen):
         elif isinstance(x, ep.EprintProposal):
             if x.status == "found":
                 self._apply_eprints([x])
+        elif isinstance(x, vers.VersionCheck):
+            if x.status == "newer":
+                self._update_versions([x])
+            elif x.status == "current":
+                self.notify(f"{x.key} is up to date (v{x.local})", timeout=2)
 
     def action_move(self, d: int):
         self.results.move(d)
@@ -978,7 +1021,9 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n == "eprints":
+        if n == "versions":
+            self.start_versions(arg)
+        elif n == "eprints":
             self.start_eprints(arg)
         elif n == "download":
             self.download_entry()
@@ -1426,6 +1471,8 @@ class Main(Screen):
             open_external(viewer, x.file.path)
         elif isinstance(x, ep.EprintProposal) and x.arxiv:
             open_external(viewer, f"https://arxiv.org/abs/{x.arxiv}")
+        elif isinstance(x, vers.VersionCheck):
+            open_external(viewer, f"https://arxiv.org/abs/{x.arxiv}")
         elif isinstance(x, Hit):
             url = (f"https://arxiv.org/abs/{x.arxiv}" if x.source == "arxiv"
                    else f"https://mathscinet.ams.org/mathscinet/article?mr={x.mrnumber}")
@@ -1639,6 +1686,86 @@ class Main(Screen):
                         title="papers.bib", timeout=4)
             self.after_change()
         self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw), choices), done)
+
+    # newer arXiv versions ----------------------------------------------------
+    def start_versions(self, arg: str = ""):
+        keys = {e.key for e in self.core.search(arg, limit=1_000_000)[0]} if arg.strip() else None
+        pdfs = [(e, p) for e, p in self.core.arxiv_pdfs() if keys is None or e.key in keys]
+        if not pdfs:
+            self.notify("no linked PDFs of entries with an arXiv id", timeout=3)
+            return
+        self.version_checks = [vers.VersionCheck(e.key, e.arxiv_id, p) for e, p in pdfs]
+        self.set_mode("versions", "")
+        self.busy_msg = f"Reading the arXiv stamp of {len(pdfs)} PDFs…"
+        self._versions_worker(list(self.version_checks))
+
+    @work(thread=True, exclusive=True, group="versions")
+    def _versions_worker(self, checks: list[vers.VersionCheck]):
+        arxiv_pdfs = []
+        for c in checks:
+            c.local = vers.local_version(c.path, c.arxiv)
+            if c.local:
+                arxiv_pdfs.append(c)
+        not_arxiv = len(checks) - len(arxiv_pdfs)
+        self.app.call_from_thread(self._versions_progress, arxiv_pdfs,
+                                  f"Asking arXiv about {len(arxiv_pdfs)} papers…")
+        try:
+            latest = vers.latest_versions([c.arxiv for c in arxiv_pdfs],
+                                          lambda q, n: arxiv.search(q, max_results=n)[0])
+        except Exception as ex:  # noqa: BLE001
+            self.app.call_from_thread(self.notify, f"arXiv: {ex}", severity="error", timeout=8)
+            latest = {}
+        for c in arxiv_pdfs:
+            if c.arxiv in latest:
+                c.latest, c.latest_date, c.latest_title = latest[c.arxiv]
+                c.status = "newer" if c.latest > c.local else "current"
+            else:
+                c.status = "error"
+        self.app.call_from_thread(self._versions_done, arxiv_pdfs, not_arxiv)
+
+    def _versions_progress(self, checks, msg):
+        self.version_checks = checks
+        self.busy_msg = msg
+        if self.mode == "versions":
+            self.refresh_list()
+
+    def _versions_done(self, checks, not_arxiv: int):
+        self.busy_msg = ""
+        self.version_checks = checks
+        if self.mode == "versions":
+            self.refresh_list()
+        n = sum(c.status == "newer" for c in checks)
+        self.notify(f"{n} of {len(checks)} arXiv PDFs have a newer version"
+                    + (f" · {not_arxiv} linked PDFs are not arXiv PDFs (journal versions), left alone"
+                       if not_arxiv else ""), title="versions", timeout=8)
+
+    def _update_versions(self, checks):
+        self.busy_msg = f"Downloading {len(checks)} newer version{'s' if len(checks) != 1 else ''}…"
+        self._update_versions_worker(list(checks))
+
+    @work(thread=True, exclusive=True, group="download")
+    def _update_versions_worker(self, checks):
+        done, errors = [], []
+        for c in checks:
+            try:
+                self.core.update_arxiv_pdf(c.key, c.arxiv, c.latest, c.path)
+                done.append(c)
+            except Exception as ex:  # noqa: BLE001
+                errors.append(f"{c.key}: {ex}")
+        self.app.call_from_thread(self._versions_updated, done, errors)
+
+    def _versions_updated(self, done, errors):
+        self.busy_msg = ""
+        for c in done:
+            c.local, c.status = c.latest, "current"
+        if self.mode == "versions":
+            cur = self.results.cursor or 0
+            self.refresh_list()
+            self.results.cursor = cur
+        msg = (f"{done[0].key}: replaced by arXiv v{done[0].latest}" if len(done) == 1
+               else f"replaced {len(done)} PDFs by their latest arXiv version")
+        self.notify(msg + (f" · {len(errors)} failed: {errors[0]}" if errors else ""), title="versions",
+                    severity="warning" if errors else "information", timeout=6)
 
     # missing arXiv ids -------------------------------------------------------
     def start_eprints(self, arg: str = ""):
@@ -2008,6 +2135,12 @@ class Main(Screen):
         if self.mode == "find" and isinstance(x, Proposal):
             self._drop_proposal(x)
             return
+        if self.mode == "versions" and isinstance(x, vers.VersionCheck):
+            i = self.results.cursor or 0
+            self.version_checks = [c for c in self.version_checks if c is not x]
+            self.refresh_list()
+            self.results.cursor = i
+            return
         if self.mode == "eprints" and isinstance(x, ep.EprintProposal):
             i = self.results.cursor or 0
             self.eprint_props = [p for p in self.eprint_props if p is not x]
@@ -2043,6 +2176,20 @@ class Main(Screen):
             return
         if self.mode == "dups":
             self.merge_all_strong()
+            return
+        if self.mode == "versions":
+            newer = [c for c in self.version_checks if c.status == "newer"]
+            if not newer:
+                self.notify("all checked arXiv PDFs are up to date", timeout=2)
+                return
+            body = Text()
+            for c in newer[:40]:
+                body.append(f"{c.key:<16} ", style=CORAL)
+                body.append(f"{c.arxiv:<16} {c.label}\n", style=GREEN)
+            self.app.push_screen(Choice(f"Replace {len(newer)} PDFs by their latest arXiv version?", body,
+                                        [("Download and replace all (old versions to the trash)", True),
+                                         ("Cancel", False)]),
+                                 lambda ok: ok and self._update_versions(newer))
             return
         if self.mode == "eprints":
             found = [p for p in self.eprint_props if p.status == "found"]

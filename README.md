@@ -60,6 +60,7 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first). **Del** on an empty prompt also deletes the selected entry, optionally moving its PDF to the trash |
 | `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
 | `/duplicates` | find duplicate entries and merge them (see below) |
+| `/versions [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
 | `/eprints [words]` | find missing arXiv ids and add them as `eprint` (see below) |
 
 ### Finding entries for documents without one
@@ -96,6 +97,16 @@ For an entry without a document, ^l (or ⏎) opens the link picker; its first ro
 Works with e.g. AMS, APS, EMS, Annals and arXiv. Springer, Elsevier, Wiley, AIP, SIAM and Project Euclid
 block scripted downloads (bot protection), so bibrb falls back to arXiv. If that fails too, it offers to
 open the DOI in the browser; link the downloaded file with ^l. AMS's PDF server takes ~20 s to answer.
+
+### Newer arXiv versions
+`/versions` checks the linked PDFs of entries with an arXiv id (`/versions <words>`: only matching entries).
+Only arXiv PDFs are considered: the version comes from the arXiv stamp on the first page
+(`arXiv:1502.04482v1 [math.CO] …`) or the file name (`1309.1380v2.pdf`); journal PDFs of published papers
+(no stamp) are left alone. The latest versions are asked from arXiv in batches (~10 s for the whole library).
+
+Entries with a newer version come first (`v1 → v4`): ⏎ downloads it and replaces the PDF under the same file
+name (the entry does not change; the old version goes to the trash), `/acceptall` updates all of them,
+^o opens the arXiv page. If the title changed between versions, the preview says so.
 
 ### Missing arXiv ids
 `/eprints` looks for the arXiv version of entries that have no arXiv id (`/eprints <words>`: only matching

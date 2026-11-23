@@ -71,7 +71,7 @@ def parse_feed(xml: str) -> list[Hit]:
             doi=ent.findtext("arxiv:doi", "", NS).strip(),
             pdf_url=f"https://arxiv.org/pdf/{aid}",
             extra={"primaryclass": prim.get("term") if prim is not None else "",
-                   "version": m.group(2) or ""},
+                   "version": m.group(2) or "", "updated": ent.findtext("a:updated", "", NS)},
         )
         hit.bibtex = to_bibtex(hit)
         hits.append(hit)

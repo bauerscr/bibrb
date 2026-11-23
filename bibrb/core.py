@@ -12,7 +12,7 @@ from rapidfuzz import fuzz, process
 
 from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw
-from . import duplicates, export, fetchpdf, gitsync, journals
+from . import duplicates, export, fetchpdf, gitsync, journals, versions
 from .config import Config
 from .filters import Filter, author_counts, journal_counts, sort_entries
 from .pdfs import DocFile, Library
@@ -228,6 +228,23 @@ class Core:
             self.refresh()
             self.log += [("add arXiv id to", k) for k in new_raws]
         return len(new_raws)
+
+    def arxiv_pdfs(self) -> list[tuple[Entry, str]]:
+        """Entries with an arXiv id and an existing linked file: (entry, absolute path)."""
+        out = []
+        for e in self.bib.entries:
+            if e.arxiv_id:
+                p = self.entry_path(e)
+                if p and p.lower().endswith(".pdf"):
+                    out.append((e, p))
+        return out
+
+    def update_arxiv_pdf(self, key: str, aid: str, version: int, path: str) -> str:
+        """Replace the linked arXiv PDF by `version` (old file to the trash). Returns the path."""
+        data = versions.download_version(aid, version)
+        versions.replace_file(path, data)
+        self.log.append(("update PDF of", f"{key} (arXiv v{version})"))
+        return path
 
     def duplicate_groups(self):
         return duplicates.find_groups(self.bib.entries, self.status)
