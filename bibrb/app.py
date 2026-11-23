@@ -80,9 +80,8 @@ COMMANDS = [
     Command("versions", "[words]", "check linked arXiv PDFs for newer arXiv versions and replace them"),
     Command("eprints", "[words]", "find missing arXiv ids (eprint) for entries: MathSciNet, then arXiv"),
     Command("unlink", "", "remove the file field of the selected entry"),
-    Command("delete", "", "delete the selected entry (asks first; also: Del on an empty prompt)"),
     Command("duplicates", "", "find duplicate entries and merge them", ("dups",)),
-    Command("export", "", "write the cleaned bibliography (config: export_file) for LaTeX"),
+    Command("export", "", "write all.bib for LaTeX (export_file) and the iPad index (index_file)"),
     Command("reload", "", "re-read papers.bib and rescan document folders  ^r"),
     Command("help", "", "keys and commands", ("?",)),
     Command("commit", "[message]", "git: commit papers.bib (and push)"),
@@ -171,11 +170,12 @@ class Choice(ModalScreen):
                 Binding("up", "move(-1)", show=False), Binding("down", "move(1)", show=False),
                 Binding("enter", "pick", show=False)]
 
-    def __init__(self, title: str, body, choices: list[tuple[str, object]]):
+    def __init__(self, title: str, body, choices: list[tuple[str, object]], default: int = 0):
         super().__init__()
         self.title_ = title
         self.body = body
         self.choices = choices
+        self.default = default
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
@@ -188,7 +188,7 @@ class Choice(ModalScreen):
     def on_mount(self):
         vl = self.query_one(VList)
         vl.styles.height = len(self.choices)
-        vl.set_items(list(range(len(self.choices))))
+        vl.set_items(list(range(len(self.choices))), self.default)
 
     def _render_choice(self, i: int, width: int) -> Text:
         sel = self.is_mounted and self.query_one(VList).cursor == i
@@ -288,6 +288,7 @@ class Help(ModalScreen):
                      ("^l", "link a document to the selected entry"),
                      ("^e", "edit entry in $EDITOR"),
                      ("^y", "copy citation key"),
+                     ("del", "delete the selected entry (asks; the PDF can go to the trash)"),
                      ("^s", "match: skip suggestion"),
                      ("^r", "reload papers.bib and rescan folders"),
                      ("tab", "complete /command"),
@@ -358,6 +359,7 @@ class Main(Screen):
         self.dup_groups: list[DupGroup] = []
         self.eprint_props: list[ep.EprintProposal] = []
         self.version_checks: list[vers.VersionCheck] = []
+        self._quit_exported = False
         self._finder: Finder | None = None
         self._find_cancel = False
         self._find_current: Proposal | None = None
@@ -452,7 +454,7 @@ class Main(Screen):
 
     def update_hints(self):
         h = {
-            "library": "⏎ open pdf · ^l link · ^e edit · ^y copy key · /arxiv /mr add · /files · ? help",
+            "library": "⏎ open pdf · ^l link · ^e edit · ^y copy key · del delete · /arxiv /mr add · ? help",
             "arxiv": "⏎ search · ⏎ again to add selected · ^o abstract · esc back",
             "mr": "⏎ search · ⏎ again to add selected · ^o MathSciNet page · esc back",
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
@@ -1061,8 +1063,6 @@ class Main(Screen):
             self.action_copy()
         elif n == "unlink":
             self.unlink_selected()
-        elif n == "delete":
-            self.delete_selected()
         elif n == "export":
             self.export()
         elif n == "reload":
@@ -1142,7 +1142,13 @@ class Main(Screen):
         self.notify(out, title="git pull", severity="information" if ok else "error", timeout=6 if ok else 12)
 
     def request_quit(self):
-        """Quit, but first offer to commit / push uncommitted changes of the bib file."""
+        """Quit; first /export if the bib file changed (export_on_quit), then offer to commit /
+        push uncommitted changes, so the commit includes the fresh export."""
+        if self.core.cfg.export_on_quit and not self._quit_exported and self.core.needs_export():
+            self._quit_exported = True
+            self.busy_msg = "Exporting before quitting…"
+            self._quit_export_worker()
+            return
         if not self.core.repo or not self.core.git_dirty():
             self.app.exit()
             return
@@ -1159,6 +1165,24 @@ class Main(Screen):
             Choice(f"Uncommitted changes in {os.path.basename(self.core.bib.path)}", self._git_body(msg),
                    [("Commit and push, then quit", "push"), ("Commit, then quit", "commit"),
                     ("Quit without committing", "quit"), ("Cancel", None)]), done)
+
+    @work(thread=True, exclusive=True, group="export")
+    def _quit_export_worker(self):
+        try:
+            code, out = self.core.export()
+        except Exception as ex:  # noqa: BLE001
+            code, out = 1, str(ex)
+        self.app.call_from_thread(self._quit_export_done, code, out)
+
+    def _quit_export_done(self, code: int, out: str):
+        self.busy_msg = ""
+        if code == 0:
+            self.update_header()
+            self.request_quit()
+            return
+        self.app.push_screen(Choice("Export failed", Text(out[-800:], style=RED),
+                                    [("Continue quitting", True), ("Stay", False)]),
+                             lambda go: go and self.request_quit())
 
     def _run_git(self, msg: str, push: bool, quit_after: bool):
         self.busy_msg = "Committing and pushing…" if push else "Committing…"
@@ -1657,11 +1681,13 @@ class Main(Screen):
                              lambda ok: ok and (self.core.unlink(e.key), self.after_change(keep=e.key)))
 
     def action_delete_key(self):
-        """Del: delete the selected entry when the prompt is empty, otherwise delete a character."""
-        if self.input.value or self.mode != "library" or not isinstance(self.selected(), Entry):
+        """Del deletes the character after the cursor; with nothing after the cursor (e.g. right
+        after typing a search) it deletes the selected entry (asking first)."""
+        if self.input.cursor_position < len(self.input.value):
             self.input.action_delete_right()
             return
-        self.delete_selected()
+        if self.effective_mode == "library" and isinstance(self.selected(), Entry):
+            self.delete_selected()
 
     def delete_selected(self):
         e = self._sel_entry()
@@ -1685,7 +1711,8 @@ class Main(Screen):
             self.notify(f"deleted {e.key}" + (f", trashed {', '.join(trashed)}" if trashed else ""),
                         title="papers.bib", timeout=4)
             self.after_change()
-        self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw), choices), done)
+        self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw), choices,
+                                    default=len(choices) - 1), done)       # Enter = Cancel
 
     # newer arXiv versions ----------------------------------------------------
     def start_versions(self, arg: str = ""):

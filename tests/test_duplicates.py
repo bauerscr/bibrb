@@ -135,16 +135,22 @@ def test_delete_key_and_dups_ui(tmp_path):
             await pilot.press("home", "delete")                   # Del while typing: deletes a char
             await pilot.pause(0.1)
             assert scr.input.value == "iz1"
-            await pilot.press("end", "ctrl+u")
+            await pilot.press("end", "ctrl+u", *"Aiz2")             # search, cursor at the end
             await pilot.pause(0.1)
-            assert scr.input.value == ""
-            scr.results.cursor = [e.key for e in scr.items].index("Aiz2")
-            await pilot.press("delete")
+            assert [e.key for e in scr.items] == ["Aiz2"]
+            await pilot.press("delete")                            # nothing after the cursor → delete entry
             await pilot.pause(0.2)
             assert [c_[1] for c_ in app.screen.choices] == ["entry", None]
+            await pilot.press("enter")                             # default is Cancel
+            await pilot.pause(0.2)
+            assert "Aiz2" in c.bib.by_key and app.screen is scr
+            await pilot.press("delete")
+            await pilot.pause(0.2)
             await pilot.press("1")
             await pilot.pause(0.2)
             assert "Aiz2" not in c.bib.by_key
+            await pilot.press("end", "ctrl+u")
+            await pilot.pause(0.1)
             await pilot.press(*"/duplicates", "enter")
             await pilot.pause(0.2)
             assert scr.mode == "dups" and len(scr.items) == 2

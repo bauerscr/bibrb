@@ -12,7 +12,7 @@ from rapidfuzz import fuzz, process
 
 from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw
-from . import duplicates, export, fetchpdf, gitsync, journals, versions
+from . import duplicates, export, fetchpdf, gitsync, index, journals, versions
 from .config import Config
 from .filters import Filter, author_counts, journal_counts, sort_entries
 from .pdfs import DocFile, Library
@@ -425,6 +425,17 @@ class Core:
         return True, "\n".join(msgs)
 
     # ----------------------------------------------------------- export
+    def needs_export(self) -> bool:
+        """True if the bib file is newer than the export file or the index."""
+        def mtime(p):
+            try:
+                return os.stat(p).st_mtime
+            except OSError:
+                return 0.0
+        bib = mtime(self.bib.path)
+        outs = [self.cfg.export_path] + ([self.cfg.index_path] if self.cfg.index_path else [])
+        return any(mtime(p) < bib for p in outs)
+
     def export(self) -> tuple[int, str]:
         """Write the cleaned bibliography (config export_*), then run `export_run` if set.
         Returns (exit code, message)."""
@@ -447,6 +458,9 @@ class Core:
             change = f"{len(new - old)} lines new, {len(old - new)} removed"
         msg = (f"{os.path.relpath(path, c.root)}: {res.entries} entries · {change}\n"
                f"{res.dropped} fields dropped · {res.notes} arXiv notes · {res.replaced} replacements")
+        if c.index_path:
+            n = index.write(self, c.index_path)
+            msg += f"\n{os.path.relpath(c.index_path, c.root)}: {n} entries (for the iPad app)"
         if not c.export_run:
             return 0, msg
         env = {**os.environ, "BIBRB_EXPORT_FILE": path, "BIBRB_BIB_FILE": self.bib.path}

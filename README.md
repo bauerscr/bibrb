@@ -27,6 +27,7 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | ^o | open the document / the arXiv or MathSciNet page |
 | ^e | edit the entry in `$EDITOR` (validated before saving) |
 | ^y | copy the citation key |
+| del | delete the selected entry (asks; Enter = cancel; the PDF can go to the trash). While editing the search text, Del deletes the character after the cursor as usual |
 | ^r | reload `papers.bib` and rescan the folders |
 | esc | clear the prompt / back to the library |
 | ^c ^c | quit |
@@ -57,7 +58,7 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/uniformize` | unify spellings of journal names (see below). `/uniformize all` applies every recommendation after one confirmation. |
 | `/commit [msg]` | git: commit the bib file (and push), see below |
 | `/export` | writes the cleaned bibliography for LaTeX (`all.bib`, see below) |
-| `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first). **Del** on an empty prompt also deletes the selected entry, optionally moving its PDF to the trash |
+| `/unlink` | remove the file link of the selected entry (asks first) |
 | `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
 | `/duplicates` | find duplicate entries and merge them (see below) |
 | `/versions [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
@@ -181,6 +182,13 @@ All of this is configurable (`export_*` in the config, see `bibrb --print-config
 shell script, the output is identical except that (a) no dangling `,` is left before `}`,
 (b) accented initials are correct (`\'{A}.` instead of `\.`), and (c) broken `crossref` values are removed.
 
+**Index for the iPad app.** `/export` also writes `index_file` (default `.bibrb/index.json` in the library
+folder, ~3 MB): all entries with plain-text authors/title/journal, identifiers, groups, linked file paths and
+a pre-normalised search text. It travels to the iPad with the PDFs (Syncthing / Möbius Sync); add `.bibrb/`
+to the library's `.gitignore`. `index_file = ""` switches it off.
+
+**Export on quit.** With `export_on_quit = true` (default), quitting after `papers.bib` changed (in bibrb or
+elsewhere) first runs `/export`, then offers commit + push, so the commit includes the fresh `all.bib`.
 
 ## Keeping papers.bib in Git
 A setup where `~/Literature` is a Git repository for the bib files, while Syncthing syncs the documents:

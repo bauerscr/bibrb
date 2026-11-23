@@ -20,6 +20,8 @@ inbox_move  = true                     # when linking a loose file, move it to p
 papers_dir  = "papers"                 # where downloaded arXiv PDFs go
 # /export: cleaned copy of the bib file for LaTeX (built-in version of utils/make-all-bibtex)
 export_file   = "all.bib"              # relative to library (or absolute)
+index_file    = ".bibrb/index.json"    # search index for the iPad app, written by /export ("" = off)
+export_on_quit = true                  # when quitting after changes: /export, then offer commit + push
 # shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
 # export_run = "cp all.bib papers-f.bib"
 export_abbreviate_names = true         # Newman, Charles M. -> Newman, C.M.
@@ -58,6 +60,8 @@ class Config:
     papers_dir: str = "papers"
     export_file: str = "all.bib"
     export_run: str = ""                   # shell command run after the export
+    index_file: str = ".bibrb/index.json"  # index for companion apps, written by /export ("" = off)
+    export_on_quit: bool = True
     export_abbreviate_names: bool = True
     export_arxiv_note: bool = True
     export_drop_fields: list[str] = field(default_factory=lambda: list(DROP_FIELDS))
@@ -83,6 +87,10 @@ class Config:
     @property
     def export_path(self) -> str:
         return self.lib_path(self.export_file)
+
+    @property
+    def index_path(self) -> str:
+        return self.lib_path(self.index_file) if self.index_file else ""
 
     @property
     def editor_cmd(self) -> str:
