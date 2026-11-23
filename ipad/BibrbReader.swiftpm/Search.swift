@@ -94,6 +94,19 @@ enum SortOrder: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Search token for an author: the last word of the last name ("van der Berg" → "berg",
+/// "Lévy-Bruhl" → "bruhl"), normalised; matched at word starts of the entry's last names.
+func authorToken(_ name: String) -> String {
+    let last: String
+    if let comma = name.firstIndex(of: ",") {
+        last = String(name[..<comma])
+    } else {
+        last = name.split(separator: " ").last.map(String.init) ?? name
+    }
+    let words = normalize(last).split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+    return words.last.map(String.init) ?? normalize(last)
+}
+
 /// Lowercase, without accents and the usual special letters, like bibrb's latex.normalize.
 func normalize(_ s: String) -> String {
     var t = s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil)

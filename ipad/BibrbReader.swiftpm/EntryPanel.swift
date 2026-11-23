@@ -7,6 +7,7 @@ struct EntryPanel: View {
     @EnvironmentObject var store: LibraryStore
     let entry: BibEntry
     let close: () -> Void
+    let searchAuthor: (String) -> Void
     @State private var openPDF: PDFItem? = nil
     @State private var copied: String? = nil
     @State private var showBibtex = false
@@ -24,8 +25,18 @@ struct EntryPanel: View {
                     .accessibilityLabel("Close")
                 }
                 if !entry.authors.isEmpty || !entry.editors.isEmpty {
-                    Text((entry.authors.isEmpty ? entry.editors : entry.authors).joined(separator: "; "))
-                        .foregroundStyle(.blue)
+                    // each name is a link: tap → search for papers by that author
+                    Text(authorsText)
+                        .tint(.blue)
+                        .environment(\.openURL, OpenURLAction { url in
+                            let prefix = "bibrb-author:"
+                            let s = url.absoluteString
+                            if s.hasPrefix(prefix), let name = String(s.dropFirst(prefix.count)).removingPercentEncoding {
+                                searchAuthor(name)
+                                return .handled
+                            }
+                            return .systemAction
+                        })
                 }
                 Text([entry.venue, entry.year].filter { !$0.isEmpty }.joined(separator: " · "))
                     .foregroundStyle(.secondary)
@@ -126,6 +137,21 @@ struct EntryPanel: View {
             }
         }
         .font(.callout)
+    }
+
+    private var authorsText: AttributedString {
+        var out = AttributedString()
+        let people = entry.authors.isEmpty ? entry.editors : entry.authors
+        for (i, name) in people.enumerated() {
+            if i > 0 { out += AttributedString("; ") }
+            var part = AttributedString(name)
+            if let enc = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+               let url = URL(string: "bibrb-author:" + enc) {
+                part.link = url
+            }
+            out += part
+        }
+        return out
     }
 
     private func copy(_ s: String, what: String) {

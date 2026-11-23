@@ -33,7 +33,10 @@ struct ContentView: View {
                     entryList(results)
                     if let e = selectedEntry {
                         Divider()
-                        EntryPanel(entry: e, close: { selection = nil })
+                        EntryPanel(entry: e, close: { selection = nil }, searchAuthor: { name in
+                            store.query = "au:\(authorToken(name)) "      // papers by this author
+                            selection = nil
+                        })
                             .frame(height: geo.size.height * 0.42)
                             .transition(.move(edge: .bottom))
                     }

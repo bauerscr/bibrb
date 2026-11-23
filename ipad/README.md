@@ -28,7 +28,7 @@ Files creates `BibrbReader.swiftpm 2` and the shortcut keeps pointing to the old
   `y:-1990`, `j:journal words` (several `j:` = any of them), `+pdf` / `-pdf`.
   The ⏷ menu adds filters (journals with counts), sorts (relevance/recent, author, year), reloads.
 * The list uses the full width. Tapping an entry opens its information in a panel at the bottom
-  (tap again or ✕ to close): title, authors, venue, key (copy), **Open PDF** (PDFKit), other formats
+  (tap again or ✕ to close): title, authors (tap a name to search for that author's papers), venue, key (copy), **Open PDF** (PDFKit), other formats
   (DjVu) via "Open in…", links to arXiv / DOI / MathSciNet, groups. The BibTeX is collapsed
   (tap "BibTeX" to show it; "Copy" works without expanding).
 * A new index (after `/export` on the computer and a Möbius sync) is picked up when the app comes to the
