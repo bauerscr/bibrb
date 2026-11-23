@@ -2325,7 +2325,10 @@ def main():
     if a.print_config:
         print(configmod.EXAMPLE)
         return
-    cfg = configmod.load(a.config)
+    try:
+        cfg = configmod.load(a.config)
+    except configmod.ConfigError as ex:
+        raise SystemExit(f"bibrb: {ex}")
     if a.mathscinet_login:
         from . import msnlogin
         raise SystemExit(msnlogin.run(a.config, ipv4=cfg.mathscinet_ipv4))

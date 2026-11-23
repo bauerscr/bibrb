@@ -63,3 +63,26 @@ def test_save_cookie_replaces(tmp_path):
     p.write_text('mathscinet_cookie = "old"\nviewer = "evince"\n')
     msnlogin.save_cookie("amspairing=X", str(p))
     assert tomllib.loads(p.read_text()) == {"mathscinet_cookie": "amspairing=X", "viewer": "evince"}
+
+
+def test_save_cookie_keeps_symlink(tmp_path):
+    target = tmp_path / "dotfiles" / "config.toml"
+    target.parent.mkdir()
+    target.write_text('viewer = "evince"\n')
+    link = tmp_path / "config.toml"
+    link.symlink_to(target)
+    msnlogin.save_cookie("amspairing=X", str(link))
+    assert link.is_symlink()
+    assert tomllib.loads(target.read_text()) == {"viewer": "evince", "mathscinet_cookie": "amspairing=X"}
+
+
+def test_duplicate_setting_gives_readable_error(tmp_path):
+    import pytest
+    from bibrb import config
+    real = tmp_path / "real.toml"
+    real.write_text('library = "~/A"\nlibrary = "~/B"\n')
+    link = tmp_path / "config.toml"
+    link.symlink_to(real)
+    with pytest.raises(config.ConfigError, match="appears twice") as ex:
+        config.load(str(link))
+    assert str(real) in str(ex.value)

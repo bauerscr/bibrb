@@ -89,11 +89,27 @@ class Config:
         return self.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
 
 
+class ConfigError(Exception):
+    pass
+
+
 def load(path: str = CONFIG_PATH) -> Config:
     cfg = Config()
     if os.path.exists(path):
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
+        real = os.path.realpath(path)
+        where = path + (f" (→ {real})" if real != os.path.abspath(path) else "")
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+        except tomllib.TOMLDecodeError as ex:
+            hint = ("  (a setting appears twice in the file)" if "overwrite" in str(ex) else "")
+            raise ConfigError(f"error in {where}: {ex}{hint}") from None
+        except OSError as ex:
+            raise ConfigError(f"cannot read {where}: {ex}") from None
+        unknown = [k for k in data if not hasattr(cfg, k)]
+        if unknown:
+            import sys
+            print(f"bibrb: ignoring unknown settings in {where}: {', '.join(unknown)}", file=sys.stderr)
         for k, v in data.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)

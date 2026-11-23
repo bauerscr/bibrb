@@ -103,7 +103,9 @@ def verify(cookie: str) -> tuple[bool, str]:
 
 
 def save_cookie(cookie: str, path: str):
-    """Set mathscinet_cookie in the TOML config, keeping everything else; file mode 600."""
+    """Set mathscinet_cookie in the TOML config, keeping everything else; file mode 600.
+    If the config is a symlink, its target is updated (the link stays)."""
+    path = os.path.realpath(path)
     line = f"mathscinet_cookie = {json.dumps(cookie)}"
     text = open(path).read() if os.path.exists(path) else ""
     rx = re.compile(r"(?m)^\s*mathscinet_cookie\s*=.*$")
