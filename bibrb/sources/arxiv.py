@@ -100,7 +100,6 @@ def to_bibtex(h: Hit) -> str:
         ("eprint", h.arxiv),
         ("archiveprefix", "arXiv"),
         ("primaryclass", h.extra.get("primaryclass", "")),
-        ("note", f"Preprint, arXiv:{h.arxiv}"),
     ]
     if h.doi:
         fields.append(("doi", h.doi))

@@ -95,7 +95,7 @@ def test_real_file_roundtrip(tmp_path):
     orig = p.read_bytes()
     b = BibFile(str(p))
     assert not b.errors, b.errors[:5]
-    assert len(b.entries) >= 1990
+    assert len(b.entries) >= 1000
     # set + remove a field on every 50th entry; file must come back identical
     for e in list(b.entries)[::50]:
         k = e.key

@@ -25,7 +25,7 @@ export_on_quit = true                  # when quitting after changes: /export, t
 # shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
 # export_run = "cp all.bib papers-f.bib"
 export_abbreviate_names = true         # Newman, Charles M. -> Newman, C.M.
-export_arxiv_note = true               # arXiv-keyed entries without note get "Preprint, arXiv:<id>"
+export_arxiv_note = true               # arXiv preprints get note "Preprint, arXiv:<id>" (in the export only)
 # fields to drop (a field is dropped if its name ends with one of these, like grep -v 'name =')
 export_drop_fields = ["issn", "mrclass", "mrnumber", "mrreviewer", "file", "groups", "coden",
                       "fjournal", "owner", "timestamp", "date", "address"]

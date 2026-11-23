@@ -148,7 +148,8 @@ one write. ^s marks a group as "not duplicates"; `/acceptall` merges all ■ gro
 choice after one confirmation. Deleted keys disappear: update `\cite` commands that use them.
 
 ### Keys and duplicates
-* arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and a `note`).
+* arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and `archiveprefix`;
+  the "Preprint, arXiv:…" note is only added in the export, see below).
 * MathSciNet entries keep their MR key (`MR4914062`).
 * Before adding, bibrb checks for duplicates (key, arXiv id, MR number, DOI, similar title).
   When a MathSciNet hit is the published version of an arXiv preprint already in the
@@ -186,7 +187,8 @@ exported file). For example, `export_run = "cp all.bib papers-f.bib"` keeps `pap
 `utils/mybib.py`) up to date, or `export_run = "./make-website.sh"`. The export file is written with:
 
 * author first names become initials (`Newman, Charles M.` → `Newman, C.M.`);
-* arXiv-keyed entries without a note get `note = "Preprint, arXiv:<id>"`;
+* arXiv preprints (an arXiv id in `eprint`, key or url, and no journal / booktitle / MR number) get
+  `note = "Preprint, arXiv:<id>"`; an existing note without arXiv is extended (`export_arxiv_note`);
 * private fields are dropped (`file`, `groups`, `mrnumber`, `issn`, `fjournal`, `address`, …), along with
   `crossref` fields that don't name another entry;
 * text replacements are applied (`Comm. Math. Phys.` → `Commun. Math. Phys.`, `\_` → `_`, …).

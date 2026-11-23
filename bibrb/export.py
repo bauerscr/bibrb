@@ -3,7 +3,8 @@
 A built-in version of ``utils/make-all-bibtex`` + ``utils/format-bibtex.py``:
 
 1. parse with pybtex and abbreviate author first names to initials (``Newman, C.M.``);
-2. give arXiv-keyed entries without a note a ``note = "Preprint, arXiv:<id>"``;
+2. give arXiv preprints ``note = "Preprint, arXiv:<id>"``: entries with an arXiv id (eprint, key or
+   url) and no journal / booktitle / MR number; an existing note without "arXiv" is extended;
 3. drop private / noisy fields (file, groups, mrnumber, ...), and ``crossref`` fields that do not
    name another entry.  As with the ``grep -v 'name ='``
    of the shell script, a field is dropped when its name *ends* with a listed name, so
@@ -23,6 +24,8 @@ from dataclasses import dataclass
 from pybtex.database.input.bibtex import Parser
 from pybtex.database.output.bibtex import Writer
 
+from .latex import ARXIV_RE
+
 DROP_FIELDS = ["issn", "mrclass", "mrnumber", "mrreviewer", "file", "groups", "coden", "fjournal",
                "owner", "timestamp", "date", "address"]
 
@@ -35,7 +38,6 @@ REPLACE = [
     [r"\\_", "_"],
 ]
 
-ARXIV_KEY = re.compile(r"^[0-9]+.[0-9]+$")
 
 
 @dataclass
@@ -82,6 +84,14 @@ def export_text(bib_text: str, *, drop: list[str] = DROP_FIELDS, replace: list[l
     n_drop = n_note = 0
     keys = {k.lower() for k in db.entries.keys()}
     for key, e in db.entries.items():
+        # before fields are dropped (mrnumber is): is this an unpublished arXiv preprint?
+        published = any(e.fields.get(f) for f in ("journal", "booktitle", "mrnumber"))
+        aid = ""
+        for src in (e.fields.get("eprint", ""), key, e.fields.get("url", "")):
+            m = ARXIV_RE.search(src or "")
+            if m:
+                aid = m.group(1)
+                break
         for name in list(e.fields.keys()):
             low = name.lower()
             # crossref must name another entry; pasted MathSciNet records etc. break BibTeX
@@ -92,10 +102,14 @@ def export_text(bib_text: str, *, drop: list[str] = DROP_FIELDS, replace: list[l
         if abbreviate:
             for p in e.persons.get("author", []):
                 abbr_person(p)
-        if arxiv_note and ARXIV_KEY.match(key) and "note" not in {k.lower() for k in e.fields.keys()}:
-            prefix = e.fields.get("archiveprefix", "arXiv")
-            e.fields["note"] = f"Preprint, {prefix}:{e.fields.get('eprint', key)}"
-            n_note += 1
+        if arxiv_note and aid and not published:
+            note_key = next((k for k in e.fields.keys() if k.lower() == "note"), None)
+            if note_key is None:
+                e.fields["note"] = f"Preprint, arXiv:{aid}"
+                n_note += 1
+            elif "arxiv" not in e.fields[note_key].lower():
+                e.fields[note_key] = e.fields[note_key].rstrip(". ") + f", arXiv:{aid}"
+                n_note += 1
     buf = io.StringIO()
     Writer().write_stream(db, buf)
     text = buf.getvalue()

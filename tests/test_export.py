@@ -91,9 +91,58 @@ def test_matches_original_script(tmp_path):
     subprocess.run(["sh", "utils/make-all-bibtex"], cwd=tmp_path, check=True, capture_output=True)
     theirs = (tmp_path / "all.bib").read_text()
     mine, _ = export_text((tmp_path / "papers.bib").read_text())
-    strip = lambda t: [ln.rstrip(",") for ln in t.splitlines()]
+    # notes differ on purpose: preprints are recognised by their arXiv id, not only arXiv keys
+    strip = lambda t: [ln.rstrip(",") for ln in t.splitlines() if not ln.lstrip().lower().startswith("note =")]
     a, b = strip(theirs), strip(mine)
     only_theirs = [ln for ln in a if ln not in set(b)]
     only_mine = [ln for ln in b if ln not in set(a)]
     assert all("crossref" in ln for ln in only_mine if "author" not in ln), only_mine
     assert len(only_theirs) <= 5 and len(only_mine) <= 6, (only_theirs, only_mine)
+
+
+def test_preprint_notes():
+    bib = r"""@Misc{AKM,
+  title  = {Strict convexity},
+  eprint = {arXiv:1606.09541v2},
+}
+
+@Article{2010.07096,
+  title   = {Published but arXiv key},
+  journal = {Comm. Math. Phys.},
+  eprint  = {2010.07096},
+}
+
+@Article{MR1,
+  title    = {Published, eprint kept},
+  mrnumber = {1},
+  eprint   = {1111.1111},
+}
+
+@Misc{X,
+  title = {Has a note},
+  note  = {Proceedings ICMP 2015.},
+  url   = {https://arxiv.org/abs/1602.04048v1},
+}
+
+@Misc{Y,
+  title = {Note already says it},
+  note  = {Preprint, arxiv:1509.03368},
+  eprint = {1509.03368},
+}
+"""
+    out, r = export_text(bib)
+    note = lambda key: re.search(r"@\w+\{" + re.escape(key) + r",(.*?)\n}", out, re.S).group(1)
+    assert 'note = "Preprint, arXiv:1606.09541"' in note("AKM")               # bare id, no version
+    assert "note" not in note("2010.07096").lower()                             # has a journal
+    assert "note" not in note("MR1").lower()                                    # published (MR)
+    assert 'note = "Proceedings ICMP 2015, arXiv:1602.04048"' in note("X")      # extended
+    assert 'note = "Preprint, arxiv:1509.03368"' in note("Y")                   # untouched
+    assert r.notes == 2
+    assert "note" not in export_text(bib, arxiv_note=False)[0].split("AKM")[1].split("\n}")[0].lower()
+
+
+def test_arxiv_import_has_no_note():
+    from bibrb.sources import Hit
+    from bibrb.sources.arxiv import to_bibtex
+    raw = to_bibtex(Hit("arxiv", "2609.28091", "T", ["Doe, Jane"], "2026", arxiv="2609.28091"))
+    assert "note" not in raw and "eprint        = {2609.28091}" in raw
