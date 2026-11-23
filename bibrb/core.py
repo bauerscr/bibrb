@@ -28,7 +28,7 @@ class Core:
         self.bib = BibFile(cfg.bibpath)
         self.lib = Library(cfg.root, cfg.folders, cfg.inbox)
         self.lib.scan()
-        self.msn = MathSciNet(cfg.mathscinet_cookie)
+        self.msn = MathSciNet(cfg.mathscinet_cookie, ipv4=cfg.mathscinet_ipv4)
         self.log: list[tuple[str, str]] = []          # this session's changes (for commit messages)
         self.repo = gitsync.GitRepo.for_file(self.bib.path)
         self.refresh()

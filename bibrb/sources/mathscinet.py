@@ -1,8 +1,10 @@
 """MathSciNet search.
 
-* Full search uses the MathSciNet API.  It needs a subscription: works from a
-  subscribing institution's network, or with a session cookie copied from a
-  logged-in browser (see config ``mathscinet_cookie``).
+* Full search uses the MathSciNet API.  Access is by IP address: it works from a
+  subscribing institution's network, including via VPN / sshuttle.  Requests go over
+  IPv4 by default, since such tunnels (sshuttle) usually carry only IPv4 and an IPv6
+  connection would bypass them.  A logged-in browser session cookie can be given in
+  config ``mathscinet_cookie``.
 * Without access we fall back to the free *MR Lookup* service (max 3 hits,
   fielded search: author / title / journal / year).
 * BibTeX for known MR numbers is fetched from the export endpoint, which is
@@ -15,6 +17,7 @@ import html
 import re
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from .. import latex
 from ..bibfile import normalize_entry, parse_entry
@@ -28,28 +31,61 @@ MRLOOKUP = BASE + "/mrlookup"
 MR_ID = re.compile(r"^(?:MR)?\s*(\d{5,8})$", re.I)
 
 
+class _IPv4Adapter(HTTPAdapter):
+    """Bind to an IPv4 source address, so connections use IPv4 (IPv6 addresses fail and are skipped)."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["source_address"] = ("0.0.0.0", 0)
+        super().init_poolmanager(*args, **kwargs)
+
+
 class MathSciNet:
-    def __init__(self, cookie: str = "", timeout: float = 25):
+    def __init__(self, cookie: str = "", timeout: float = 25, ipv4: bool = True):
         self.s = requests.Session()
+        if ipv4:
+            self.s.mount(BASE, _IPv4Adapter())
         self.s.headers["User-Agent"] = USER_AGENT
         if cookie:
             self.s.headers["Cookie"] = cookie
         self.timeout = timeout
         self.last_mode = ""
+        self.last_total = 0
 
     # ---------------------------------------------------------------- api
-    def search(self, q: str, limit: int = 30) -> list[Hit]:
+    def search(self, q: str, limit: int = 100) -> list[Hit]:
         q = q.strip()
         toks = q.replace(",", " ").split()
         if toks and all(MR_ID.match(t) for t in toks):
             self.last_mode = "MR number"
             return self.fetch([MR_ID.match(t).group(1) for t in toks])
-        ids = self._api_search(q, limit)
-        if ids is not None:
+        results = self._api_search(q, limit)
+        if results is not None:
             self.last_mode = "MathSciNet"
-            return self.fetch(ids)
-        self.last_mode = "MR Lookup (no MathSciNet login: max 3 hits)"
+            if self.last_total > len(results):
+                self.last_mode = f"showing {len(results)} of {self.last_total}: add words to narrow"
+            hits = self.fetch([str(r["mrnumber"]) for r in results])
+            arxiv = {str(r["mrnumber"]): r.get("arxiv") for r in results}
+            for h in hits:                      # MathSciNet's arXiv match helps finding duplicates
+                h.arxiv = h.arxiv or arxiv.get(h.mrnumber) or ""
+            return hits
+        if "Cookie" in self.s.headers:
+            self.last_mode = ("MathSciNet pairing not accepted (expired? run bibrb --mathscinet-login "
+                              "on the VPN): MR Lookup, max 3 hits")
+        else:
+            self.last_mode = "no MathSciNet access from this network (VPN / sshuttle?): MR Lookup, max 3 hits"
         return self._mrlookup(q)
+
+    def probe(self, q: str = "au:Bauerschmidt", limit: int = 1):
+        """(HTTP status, content type, JSON or None) of a raw API search, for diagnostics."""
+        r = self.s.get(SEARCH, params={"query": q, "currentPage": 1, "pageSize": limit},
+                       timeout=self.timeout, allow_redirects=False)
+        data = None
+        if "json" in r.headers.get("content-type", ""):
+            try:
+                data = r.json()
+            except ValueError:
+                pass
+        return r.status_code, r.headers.get("content-type", ""), data
 
     def _api_search(self, q: str, limit: int) -> list[str] | None:
         try:
@@ -63,9 +99,8 @@ class MathSciNet:
             data = r.json()
         except ValueError:
             return None
-        ids: list[str] = []
-        _collect_ids(data, ids)
-        return list(dict.fromkeys(ids))[:limit]
+        self.last_total = int((data or {}).get("total") or 0)
+        return parse_results(data)[:limit]
 
     def fetch(self, mr_ids: list[str]) -> list[Hit]:
         if not mr_ids:
@@ -118,6 +153,24 @@ def parse_lookup_query(q: str) -> dict:
         if bare:
             params["ti"] = (params.get("ti", "") + " " + " ".join(bare)).strip()
     return params
+
+
+def parse_results(data) -> list[dict]:
+    """[{mrnumber, arxiv}] from an API search response ({"results": [...], "total": n})."""
+    out, seen = [], set()
+    for r in (data or {}).get("results") or []:
+        mr = r.get("mrnumber")
+        if mr is None or mr in seen:
+            continue
+        seen.add(mr)
+        matches = ((r.get("details") or {}).get("pubMatchesArxiv") or [])
+        arxiv = (r.get("arxiv") or {}).get("arxivId") or (matches[0] if matches else "")
+        out.append({"mrnumber": mr, "arxiv": arxiv or ""})
+    if not out and not (data or {}).get("results"):     # unknown shape: fall back to scanning
+        ids: list[str] = []
+        _collect_ids(data, ids)
+        out = [{"mrnumber": i, "arxiv": ""} for i in dict.fromkeys(ids)]
+    return out
 
 
 def _collect_ids(obj, out: list[str]):

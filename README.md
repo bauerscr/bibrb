@@ -139,11 +139,25 @@ Details:
 * Push and fetch never ask for a password (SSH agent / credential helper only); failures are shown, not hung on.
 
 ## MathSciNet access
-Full search uses the MathSciNet API and needs a subscription: it works on a
-subscribing network (or VPN), or with `mathscinet_cookie` in the config (copy
-the `Cookie` header from a logged-in browser). Otherwise bibrb falls back to
-the free MR Lookup service, which returns at most 3 hits for a search like
-`au:name ti:words`. Fetching BibTeX by MR number always works.
+Full MathSciNet search needs a subscription. Access is by IP address, so it works on a subscribing
+network, including through a VPN or **sshuttle**. bibrb talks to MathSciNet over **IPv4**
+(`mathscinet_ipv4 = true`, the default): sshuttle only redirects IPv4, and if the machine prefers IPv6,
+requests would otherwise bypass the tunnel and be rejected.
+
+**Off campus without a tunnel:** pair bibrb once with your institution (AMS remote access, the same as
+https://www.ams.org/pairing/pair_my_device.html in a browser):
+
+```sh
+bibrb --mathscinet-login      # run while on the institution's network / VPN / sshuttle
+```
+
+It shows which institution your network belongs to and the AMS Remote Access License Agreement. If you
+type `accept`, it pairs and stores the key as `mathscinet_cookie` in the config (file mode 600). The
+pairing lasts a limited number of days (shown); when it expires, the app says so; run the command again.
+
+Without access, bibrb says so and falls back to the free MR Lookup (at most 3 hits for `au:name ti:words`).
+Fetching BibTeX by MR number always works. Search results include MathSciNet's arXiv match, so the
+published version of a preprint in your library is flagged as a duplicate (and can replace it).
 
 ## Safety
 * Edits touch only the text of the entry being changed. The rest of `papers.bib`

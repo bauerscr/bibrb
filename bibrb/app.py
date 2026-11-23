@@ -1350,7 +1350,7 @@ class Main(Screen):
         if self.mode == source:
             self.refresh_list()
         msg = f"{len(hits)} result{'s' if len(hits) != 1 else ''}"
-        if note and note not in ("MathSciNet", "MR number"):
+        if note and note not in ("MathSciNet", "MR number"):  # e.g. "showing 100 of 240", "no access"
             msg += f" · {note}"
         self.notify(msg, timeout=6 if note and note not in ("MathSciNet", "MR number") else 3)
 
@@ -1599,11 +1599,17 @@ def main():
     ap.add_argument("--bib", help="BibTeX file (overrides config)")
     ap.add_argument("--library", help="library root (overrides config)")
     ap.add_argument("--print-config", action="store_true", help="print an example config and exit")
+    ap.add_argument("--mathscinet-login", action="store_true",
+                    help="pair bibrb with your institution's MathSciNet subscription (AMS remote access); "
+                         "run once while on the institution's network / VPN / sshuttle")
     a = ap.parse_args()
     if a.print_config:
         print(configmod.EXAMPLE)
         return
     cfg = configmod.load(a.config)
+    if a.mathscinet_login:
+        from . import msnlogin
+        raise SystemExit(msnlogin.run(a.config, ipv4=cfg.mathscinet_ipv4))
     if a.library:
         cfg.library = a.library
     if a.bib:

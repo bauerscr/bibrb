@@ -38,10 +38,11 @@ export_replace = [
 ]
 viewer      = "xdg-open"
 # editor    = "nvim"                   # default: $VISUAL / $EDITOR / vi
-# MathSciNet full search needs a subscription. On a subscribing network it just
-# works; otherwise paste the Cookie header of a logged-in browser session here.
-# Without it, bibrb falls back to the free MR Lookup (max 3 hits).
-mathscinet_cookie = ""
+# MathSciNet full search needs a subscription; access is by IP address, so it works on a
+# subscribing network, including through a VPN or sshuttle. Without access, bibrb falls back
+# to the free MR Lookup (max 3 hits).
+mathscinet_ipv4 = true     # talk to MathSciNet over IPv4 (sshuttle tunnels only IPv4)
+mathscinet_cookie = ""     # set by `bibrb --mathscinet-login` (AMS remote-access pairing)
 # /uniformize recommends ISO 4 journal abbreviations; list spellings you prefer instead:
 # journal_names = ["Comm. Math. Phys.", "J. Phys. A"]
 """
@@ -64,6 +65,7 @@ class Config:
     viewer: str = "xdg-open"
     editor: str = ""
     mathscinet_cookie: str = ""
+    mathscinet_ipv4: bool = True
     journal_names: list[str] = field(default_factory=list)
 
     @property
