@@ -49,11 +49,35 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id), newest first, up to 100 results. With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
 | `/mr <query>` | search MathSciNet (`au:name ti:words y:2020`, or `MR1234567`). |
 | `/files` | documents not linked to any entry. ⏎ links one to an entry; `/arxiv` or `/mr` searches online using the file name, and the new entry is linked to that file. |
+| `/find [words]` | look up BibTeX online for unlinked documents (see below) |
 | `/match` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/acceptall 95` accepts everything scoring ≥ 95. |
 | `/uniformize` | unify spellings of journal names (see below). `/uniformize all` applies every recommendation after one confirmation. |
 | `/commit [msg]` | git: commit the bib file (and push), see below |
 | `/export` | writes the cleaned bibliography for LaTeX (`all.bib`, see below) |
 | `/unlink`, `/delete` | remove the file link, or the whole entry (both ask first) |
+
+### Finding entries for documents without one
+`/find` goes through the unlinked documents (`/find papers/Ab`, `/find inbox`: only paths containing the
+words) and looks each one up online, in the background:
+
+* **arXiv id** in the file name or in the arXiv stamp on the first page → the arXiv entry, or rather the
+  **published version from MathSciNet** if there is one;
+* otherwise **MathSciNet** with author/title words from the file name, or from the title on the first page
+  when the name is cryptic (`0036613.pdf`); then **arXiv** if MathSciNet has nothing convincing.
+
+Each result is scored against the file name and the first-page text (title, authors):
+
+| | |
+|---|---|
+| `+ 100 MR` | new entry: ⏎ opens the add dialog ("Add and link …") |
+| `⇢` | the paper is already in the library without a file: ⏎ links the file to that entry |
+| `=` | already in the library *with* a file (duplicate PDF?) |
+| `–` | nothing convincing (try `/mr` or `/arxiv` by hand) |
+
+^s skips, ^o opens the PDF, `/acceptall 95` adds/links everything scoring ≥ 95 after one confirmation, and
+Esc stops the lookup. It runs at about 2 s per document (arXiv asks for ≥ 3 s between API calls). Results
+are cached in `~/.cache/bibrb/lookup.json`, so stopping and re-running is cheap; `/find refresh …` looks
+up again. Needs `pdftotext` (poppler) for the first-page text.
 
 ### Keys and duplicates
 * arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and a `note`).
@@ -111,7 +135,6 @@ A setup where `~/Literature` is a Git repository for the bib files, while Syncth
 ```
 papers/
 books/
-RB/
 *.pdf
 *.djvu
 *.bak
@@ -119,6 +142,8 @@ RB/
 `~/Literature/.stignore` (Syncthing's ignore file; it is not synced, so create it on every device)
 ```
 .git
+.gitignore
+.stignore
 *.bib
 ```
 

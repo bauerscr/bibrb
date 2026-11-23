@@ -25,6 +25,7 @@ from . import latex
 from .bibfile import BibParseError, Entry
 from .core import Core
 from .journals import Group as JGroup
+from .lookup import Finder, Proposal
 from . import filters as flt
 from .pdfs import DocFile
 from .sources import Hit
@@ -62,6 +63,7 @@ COMMANDS = [
     Command("uniformize", "[all]", "unify spellings of journal names (recommends ISO 4)", ("journals",)),
     Command("as", "<journal>", "uniformize: use this name for the selected journal"),
     Command("files", "", "documents not linked to any entry"),
+    Command("find", "[words]", "find BibTeX online for unlinked documents (MathSciNet / arXiv)"),
     Command("match", "", "suggest entry ↔ file links for unlinked PDFs"),
     Command("library", "", "back to the library", ("lib", "l")),
     Command("nopdf", "", "library: entries without a file  (same as typing -pdf)"),
@@ -95,6 +97,7 @@ MODE_LABEL = {
     "files": "files",
     "match": "match",
     "journals": "journals",
+    "find": "find",
     "cmd": "",
 }
 PLACEHOLDER = {
@@ -104,6 +107,7 @@ PLACEHOLDER = {
     "files": "Filter unlinked documents",
     "match": "Filter suggestions",
     "journals": "Filter journals",
+    "find": "Filter documents",
 }
 
 
@@ -333,6 +337,10 @@ class Main(Screen):
         self.sort: tuple[str, bool] | None = None
         self.journal_groups: list[JGroup] = []
         self._anchor = None   # last selected entry / file / group (survives typing a /command)
+        self.proposals: list[Proposal] = []
+        self._finder: Finder | None = None
+        self._find_cancel = False
+        self._find_current: Proposal | None = None
 
     # ---------------------------------------------------------- layout
     def compose(self) -> ComposeResult:
@@ -430,6 +438,7 @@ class Main(Screen):
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
             "match": "⏎ accept link · ^s skip · ^o open file · /acceptall 95 · esc back",
             "journals": "⏎ choose name · /as <name> custom · ^s skip · /uniformize all · esc back",
+            "find": "⏎ add / link · ^s skip · ^o open file · /mr /arxiv by hand · /acceptall 95 · esc stop/back",
             "cmd": "⏎ run · tab complete · esc cancel",
         }[self.effective_mode]
         if self.effective_mode == "cmd" and isinstance(self.selected(), Completion):
@@ -499,6 +508,11 @@ class Main(Screen):
             terms = latex.normalize(q).split()
             self.items = [d for d in files if all(t in latex.normalize(d.rel) for t in terms)]
             self.total = len(self.items)
+        elif mode == "find":
+            terms = latex.normalize(q).split()
+            self.items = [p for p in self.proposals
+                          if all(t in latex.normalize(p.file.rel + " " + (p.hit.title if p.hit else "")) for t in terms)]
+            self.total = len(self.items)
         elif mode == "journals":
             terms = latex.normalize(q).split()
             self.items = [g for g in self.journal_groups
@@ -552,6 +566,23 @@ class Main(Screen):
         elif isinstance(x, DocFile):
             t.append("⇣ " if x.folder == "" else "  ", style=YELLOW)
             t.append(x.rel, style="" if x.folder else YELLOW)
+        elif isinstance(x, Proposal):
+            icon, style = {"pending": ("·", MUTED), "add": ("+", GREEN), "existing": ("⇢", BLUE),
+                           "dup": ("=", MUTED), "none": ("–", MUTED), "error": ("!", RED)}[x.status]
+            t.append(f"{icon} ", style=style)
+            if x.status == "pending":
+                t.append(x.file.rel, style=MUTED)
+                return t
+            sc = GREEN if x.score >= 95 else (YELLOW if x.score >= 75 else MUTED)
+            t.append(f"{x.score:3.0f} " if x.hit else "    ", style=sc)
+            badge = {"mathscinet": "MR ", "arxiv": "arX"}.get(x.hit.source, "   ") if x.hit else "   "
+            t.append(badge + " ", style=CORAL if x.hit and x.hit.source == "mathscinet" else BLUE)
+            half = max(20, (width - 12) // 2)
+            t.append(f"{_ellip(x.file.name, half):<{half}}", style="" if x.status in ("add", "existing") else MUTED)
+            t.append(" ⟷ ", style=CORAL)
+            if x.status == "existing":
+                t.append(x.entry_key + "  ", style=f"bold {BLUE}")
+            t.append(x.hit.title if x.hit else x.note, style="" if x.status in ("add", "existing") else MUTED)
         elif isinstance(x, JGroup):
             t.append(f"{x.n_change:4} ", style=YELLOW)
             t.append(x.target, style=f"bold {CORAL}")
@@ -603,6 +634,8 @@ class Main(Screen):
             body.update(self.preview_file(x))
         elif isinstance(x, JGroup):
             body.update(self.preview_group(x))
+        elif isinstance(x, Proposal):
+            body.update(self.preview_proposal(x))
         elif isinstance(x, tuple):
             e, d, s = x
             body.update(Group(Text.assemble(("Suggested link  ", f"bold {CORAL}"), (f"{s:.0f}%\n", MUTED)),
@@ -700,6 +733,25 @@ class Main(Screen):
         t.append("Spelled-out names that get replaced are kept in fjournal.", style=MUTED)
         return t
 
+    def preview_proposal(self, p: Proposal):
+        t = Text()
+        t.append(p.file.name + "\n", style="bold")
+        t.append(p.file.rel + "\n", style=MUTED)
+        if p.file.folder == "":
+            t.append("in library root: will be moved to papers/ when linked\n", style=YELLOW)
+        msg = {"pending": "waiting for lookup…", "none": "no convincing match",
+               "error": "lookup failed", "add": "⏎ add this entry and link the file",
+               "existing": f"already in the library as {p.entry_key}: ⏎ link the file to it",
+               "dup": f"already in the library as {p.entry_key}, which has a file (duplicate PDF?)"}[p.status]
+        t.append("\n" + msg + "\n", style=GREEN if p.status in ("add", "existing") else MUTED)
+        if p.note:
+            t.append(p.note + "\n", style=MUTED)
+        if p.hit:
+            t.append(f"score {p.score:.0f}\n", style=MUTED)
+            return Group(t, Text(""), self.preview_hit(p.hit))
+        t.append("\nTry /mr or /arxiv to search by hand for this file.", style=MUTED)
+        return t
+
     def preview_file(self, d: DocFile):
         t = Text()
         t.append(d.name + "\n", style="bold")
@@ -766,12 +818,16 @@ class Main(Screen):
             self.accept_match(x)
         elif isinstance(x, JGroup):
             self.choose_journal(x)
+        elif isinstance(x, Proposal):
+            self.accept_proposal(x)
 
     def action_move(self, d: int):
         self.results.move(d)
 
     def action_escape(self):
         if self.busy_msg:
+            if self.mode == "find":
+                self._find_cancel = True
             self.busy_msg = ""
         elif self.input.value:
             self.input.value = ""
@@ -829,7 +885,9 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n == "uniformize":
+        if n == "find":
+            self.start_find(arg)
+        elif n == "uniformize":
             self.start_uniformize(all_=arg.lower() == "all")
         elif n == "as":
             self.journal_as(arg)
@@ -986,6 +1044,141 @@ class Main(Screen):
         else:
             self.notify(out, title="git", severity="error", timeout=12)
 
+    # find missing entries online -------------------------------------------
+    def _get_finder(self) -> Finder:
+        if self._finder is None:
+            cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                                 "bibrb", "lookup.json")
+            self._finder = Finder(lambda q: arxiv.search(q)[0], self.core.msn.search, cache_path=cache)
+        return self._finder
+
+    def start_find(self, arg: str = ""):
+        """/find [refresh] [words…]: look up unlinked documents whose path contains all words
+        ('inbox' = loose files in the library root)."""
+        words = arg.split()
+        refresh = "refresh" in words
+        inbox = "inbox" in words
+        terms = [latex.normalize(w) for w in words if w not in ("refresh", "inbox")]
+        files = sorted(self.core.unlinked_files(), key=lambda d: (d.folder != "", d.rel.lower()))
+        files = [d for d in files if (not inbox or d.folder == "")
+                 and all(t in latex.normalize(d.rel) for t in terms)]
+        if not files:
+            self.notify("no unlinked documents match", timeout=2)
+            return
+        self.proposals = [Proposal(d) for d in files]
+        self._find_cancel = False
+        self.set_mode("find", "")
+        self.busy_msg = f"Looking up 0/{len(files)} documents…"
+        self._find_worker(list(self.proposals), refresh)
+
+    @work(thread=True, exclusive=True, group="find")
+    def _find_worker(self, todo: list[Proposal], refresh: bool):
+        f = self._get_finder()
+        n = len(todo)
+        for i, p in enumerate(todo):
+            if self._find_cancel:
+                break
+            new = f.lookup(p.file, refresh=refresh)
+            self.app.call_from_thread(self._found, p, new, i + 1, n)
+            if i % 10 == 9:
+                f.save()
+        f.save()
+        self.app.call_from_thread(self._find_done, self._find_cancel)
+
+    def _found(self, old: Proposal, new: Proposal, done: int, total: int):
+        if new.status == "add" and new.hit is not None:
+            dups = self.core.find_duplicates(new.hit)
+            if dups:
+                e = dups[0][0]
+                new.entry_key = e.key
+                new.status = "dup" if self.core.status.get(e.key) == "ok" else "existing"
+        try:
+            i = self.proposals.index(old)
+        except ValueError:
+            return                                  # skipped meanwhile
+        self.proposals[i] = new
+        if self.busy_msg:
+            self.busy_msg = f"Looking up {done}/{total} documents…"
+        if self.mode == "find" and not self.input.value.startswith("/"):
+            cur = self.results.cursor or 0
+            sel = self.selected()
+            self.refresh_list()
+            self.results.cursor = cur
+            if sel is old:
+                self.update_preview()
+
+    def _find_done(self, cancelled: bool):
+        self.busy_msg = ""
+        c = {s: sum(p.status == s for p in self.proposals) for s in ("add", "existing", "dup", "none", "error")}
+        self.notify(("stopped · " if cancelled else "") +
+                    f"{c['add']} to add · {c['existing']} to link · {c['dup']} duplicates · "
+                    f"{c['none']} not found" + (f" · {c['error']} errors" if c["error"] else ""),
+                    title="find", timeout=8)
+
+    def _drop_proposal(self, p: Proposal):
+        cur = self.results.cursor or 0
+        self.proposals = [q for q in self.proposals if q is not p and q.file.rel != p.file.rel]
+        self.refresh_list()
+        self.results.cursor = cur
+
+    def accept_proposal(self, p: Proposal):
+        if p.status == "pending":
+            self.notify("still looking this one up…", timeout=2)
+            return
+        if p.status in ("existing", "dup") and p.entry_key in self.core.bib.by_key:
+            e = self.core.bib.by_key[p.entry_key]
+            extra = f"\n(it already links {', '.join(e.files)}, which will be replaced)" if e.files else ""
+            self.app.push_screen(
+                Choice(f"Link to {e.key}?", Text.assemble((p.file.rel + "\n→ ", ""), (e.title, "bold"), (extra, YELLOW)),
+                       [(f"Link {p.file.name} to {e.key}", True), ("Cancel", False)]),
+                lambda ok: ok and (self._do_link(e, p.file), self._drop_proposal(p)))
+            return
+        if p.hit is None:
+            self.notify("no match: try /mr or /arxiv for this file", timeout=3)
+            return
+        self.pending_file = p.file
+        self._find_current = p
+        self.add_flow(p.hit)
+
+    def accept_all_found(self, thr: float):
+        todo = [p for p in self.proposals if p.status in ("add", "existing") and p.hit and p.score >= thr]
+        if not todo:
+            self.notify(f"nothing to accept with score ≥ {thr:.0f}", timeout=2)
+            return
+        body = Text()
+        for p in todo[:40]:
+            body.append(f"{p.score:3.0f} ", style=MUTED)
+            body.append("link → " + p.entry_key if p.status == "existing" else "add " + p.hit.key,
+                        style=BLUE if p.status == "existing" else GREEN)
+            body.append(f"  {p.file.name}\n", style=MUTED)
+        if len(todo) > 40:
+            body.append(f"… and {len(todo) - 40} more\n", style=MUTED)
+
+        def done(ok):
+            if not ok:
+                return
+            added = linked = 0
+            errors = []
+            for p in todo:
+                try:
+                    if p.status == "existing":
+                        self.core.link(p.entry_key, p.file)
+                        linked += 1
+                    elif p.hit.key in self.core.bib.by_key:
+                        continue
+                    else:
+                        self.core.add(p.hit, link_file=p.file)
+                        added += 1
+                except Exception as ex:  # noqa: BLE001
+                    errors.append(f"{p.file.name}: {ex}")
+            done_files = {p.file.rel for p in todo}
+            self.proposals = [p for p in self.proposals if p.file.rel not in done_files]
+            self.notify(f"added {added} · linked {linked}" + (f" · {len(errors)} errors" if errors else ""),
+                        title="find", severity="warning" if errors else "information", timeout=6)
+            self.after_change()
+        self.app.push_screen(Choice(f"Accept {len(todo)} results with score ≥ {thr:.0f}?", body,
+                                    [("Add / link all", True), ("Cancel", False)]), done)
+
     # journals ------------------------------------------------------------
     def start_uniformize(self, all_: bool = False):
         self.busy_msg = "Comparing journal names…"
@@ -1130,6 +1323,8 @@ class Main(Screen):
             open_external(viewer, x.path)
         elif isinstance(x, tuple):
             open_external(viewer, x[1].path)
+        elif isinstance(x, Proposal):
+            open_external(viewer, x.file.path)
         elif isinstance(x, Hit):
             url = (f"https://arxiv.org/abs/{x.arxiv}" if x.source == "arxiv"
                    else f"https://mathscinet.ams.org/mathscinet/article?mr={x.mrnumber}")
@@ -1304,7 +1499,9 @@ class Main(Screen):
 
     # online search ---------------------------------------------------------
     def start_online(self, source: str, arg: str):
-        sel = self.selected() if self.mode in ("library", "files", "match") else None
+        sel = self.selected() if self.mode in ("library", "files", "match", "find") else None
+        if isinstance(sel, Proposal):
+            sel = sel.file
         self.pending_file = None
         if not arg:
             if isinstance(sel, Entry):
@@ -1430,6 +1627,10 @@ class Main(Screen):
         self._cand_cache.clear()
         self._dup_cache.clear()
         self.update_header()
+        if self._find_current is not None and self.mode == "find":
+            self._drop_proposal(self._find_current)
+            self._find_current = None
+            return
         self.saved_input["library"] = key
         self.set_mode("library", key)
 
@@ -1469,6 +1670,9 @@ class Main(Screen):
 
     def action_skip(self):
         x = self.selected()
+        if self.mode == "find" and isinstance(x, Proposal):
+            self._drop_proposal(x)
+            return
         if self.mode == "journals" and isinstance(x, JGroup):
             i = self.results.cursor or 0
             self.journal_groups = [g for g in self.journal_groups if g is not x]
@@ -1486,6 +1690,9 @@ class Main(Screen):
             thr = float(arg or 95)
         except ValueError:
             self.notify("usage: /acceptall 95", severity="error")
+            return
+        if self.mode == "find":
+            self.accept_all_found(thr)
             return
         todo = [p for p in self.match_pairs if p[2] >= thr]
         if not todo:
