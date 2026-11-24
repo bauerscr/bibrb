@@ -1,3 +1,4 @@
+import os
 import asyncio
 
 from bibrb import fetchpdf
@@ -56,7 +57,7 @@ def test_picker_download_row(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=[]))
     got = []
-    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
+    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None, **kw: (got.append(key), ("papers/x.pdf", "u"))[1])
 
     async def main():
         app = BibApp(core)
@@ -94,7 +95,7 @@ def test_failed_download_offers_arxiv_then_browser(tmp_path, monkeypatch):
     core = Core(Config(library=str(tmp_path), folders=[]))
     calls = []
 
-    def fail(key, source, f=None):
+    def fail(key, source, f=None, **kw):
         calls.append(source)
         raise fetchpdf.FetchError(f"{source} failed")
     monkeypatch.setattr(core, "download_pdf", fail)
@@ -138,7 +139,7 @@ def test_pick_up_browser_download(tmp_path, monkeypatch):
     import os as _os
     _os.utime(downloads / "old.pdf", (1, 1))                 # downloaded long ago: never suggested
     core = Core(Config(library=str(tmp_path), folders=["papers"], downloads_dir=str(downloads)))
-    monkeypatch.setattr(core, "download_pdf", lambda key, source, f=None: (_ for _ in ()).throw(
+    monkeypatch.setattr(core, "download_pdf", lambda key, source, f=None, **kw: (_ for _ in ()).throw(
         fetchpdf.FetchError("blocked")))
     monkeypatch.setattr(core, "title_on_first_page", lambda key, path: 97)
     opened = []
@@ -183,7 +184,7 @@ def test_ctrl_d_downloads(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=[]))
     got = []
-    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
+    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None, **kw: (got.append(key), ("papers/x.pdf", "u"))[1])
 
     async def main():
         app = BibApp(core)
@@ -196,3 +197,56 @@ def test_ctrl_d_downloads(tmp_path, monkeypatch):
             assert app.screen.input.value == "doe"          # ^d did not edit the prompt
     asyncio.run(main())
     assert got == ["A"]
+
+
+def test_download_again_replaces_after_success(tmp_path, monkeypatch):
+    (tmp_path / "papers").mkdir()
+    old = tmp_path / "papers" / "Doe--T.pdf"
+    old.write_bytes(b"%PDF old")
+    (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n"
+                                         "  eprint = {1111.1111},\n  file = {:papers/Doe--T.pdf:PDF},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    trashed = []
+
+    class R:
+        returncode, stderr = 0, ""
+
+    def fake_run(cmd, **kw):
+        trashed.append(cmd[-1])
+        os.rename(cmd[-1], str(tmp_path / "trash.pdf"))
+        return R()
+    monkeypatch.setattr("bibrb.core.subprocess.run", fake_run)
+    results = iter([fetchpdf.FetchError("blocked"), (b"%PDF new", "https://arxiv.org/pdf/1")])
+
+    def fake_fetch(doi, aid, s=None):
+        r = next(results)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(fetchpdf, "fetch", fake_fetch)
+
+    async def wait_choice(app, pilot):
+        for _ in range(30):
+            await pilot.pause(0.1)
+            if type(app.screen).__name__ == "Choice":
+                return
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            await pilot.press("ctrl+d")
+            await wait_choice(app, pilot)
+            assert app.screen.choices[0][0].startswith("Download again")
+            await pilot.press("enter")                       # download again
+            await wait_choice(app, pilot)                    # DOI blocked → options
+            assert old.exists() and not trashed              # failure so far: old PDF untouched
+            await pilot.press("enter")                       # arXiv version
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if trashed:
+                    break
+            await pilot.pause(0.2)
+    asyncio.run(main())
+    assert trashed == [str(old)] and (tmp_path / "trash.pdf").read_bytes() == b"%PDF old"
+    assert old.read_bytes() == b"%PDF new"                   # new file under the canonical name
+    assert core.bib.by_key["A"].files == ["papers/Doe--T.pdf"]

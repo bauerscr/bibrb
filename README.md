@@ -104,6 +104,9 @@ SIAM and Project Euclid block scripted downloads. If it fails (or there is no DO
   entry's title, and on ⏎ **moves** it to `papers/Author1-…--Title.pdf` and links it. You can pick another
   new PDF, or keep waiting; Esc stops (and after 15 minutes it stops by itself).
 
+On an entry that already has a PDF, ^d offers to **download it again**: the current PDF goes to the trash
+only once the new one has arrived (and the new one takes its name); if the download fails, nothing changes.
+
 AMS's PDF server takes ~20 s to answer.
 
 ### Published versions of preprints

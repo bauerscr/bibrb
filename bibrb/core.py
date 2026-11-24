@@ -334,9 +334,26 @@ class Core:
             d = m.group(1) if m else ""
         return fetchpdf.clean_doi(d) if d else ""
 
-    def _store_pdf(self, key: str, data: bytes | None = None, src: str | None = None) -> str:
-        """Save PDF bytes (or move the file `src`) to papers/<canonical name> and link it."""
+    def _trash_entry_files(self, e: Entry) -> list[str]:
+        """Move the entry's existing document(s) to the trash (gio). Returns the trashed paths."""
+        trashed = []
+        for f in e.files:
+            p = self.lib.abspath(f)
+            if os.path.exists(p):
+                r = subprocess.run(["gio", "trash", p], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                if r.returncode != 0:
+                    raise OSError(f"could not move {f} to the trash: {r.stderr.strip()}")
+                trashed.append(f)
+        return trashed
+
+    def _store_pdf(self, key: str, data: bytes | None = None, src: str | None = None,
+                   replace: bool = False) -> str:
+        """Save PDF bytes (or move the file `src`) to papers/<canonical name> and link it.
+        With `replace`, the entry's current document goes to the trash first (only now that the
+        new one is there), so the new file can take the canonical name."""
         e = self.bib.by_key[key]
+        if replace:
+            self._trash_entry_files(e)
         dest = self.canonical_path(e, ".pdf")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if src is not None:
@@ -352,7 +369,7 @@ class Core:
         self.log.append(("link", key))
         return rel
 
-    def download_pdf(self, key: str, source: str, find_arxiv=None) -> tuple[str, str]:
+    def download_pdf(self, key: str, source: str, find_arxiv=None, replace: bool = False) -> tuple[str, str]:
         """source 'doi': the publisher via the entry's DOI; 'arxiv': the entry's arXiv id, or one
         found with `find_arxiv(entry) -> id`. Returns (relative path, url); raises FetchError."""
         e = self.bib.by_key[key]
@@ -367,7 +384,7 @@ class Core:
             if not aid:
                 raise fetchpdf.FetchError("no arXiv version found")
             data, url = fetchpdf.fetch("", aid, s)
-        return self._store_pdf(key, data), url
+        return self._store_pdf(key, data, replace=replace), url
 
     def download_for_entry(self, key: str, find_arxiv=None) -> tuple[str, str]:
         """Publisher via DOI, else the arXiv version."""
@@ -413,12 +430,12 @@ class Core:
             return None
         return int(_fuzz.partial_ratio(latex.normalize(e.title), latex.normalize(text[:3000])))
 
-    def take_download(self, key: str, path: str) -> str:
+    def take_download(self, key: str, path: str, replace: bool = False) -> str:
         """Move a downloaded PDF into the library under the canonical name and link it."""
         with open(path, "rb") as f:
             if f.read(5) != b"%PDF-":
                 raise ValueError(f"{os.path.basename(path)} is not a PDF")
-        return self._store_pdf(key, src=path)
+        return self._store_pdf(key, src=path, replace=replace)
 
     def download(self, key: str, url: str) -> str:
         e = self.bib.by_key[key]

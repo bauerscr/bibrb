@@ -369,6 +369,7 @@ class Main(Screen):
         self.version_checks: list[vers.VersionCheck] = []
         self.publish_props: list[pub.PublishProposal] = []
         self._quit_exported = False
+        self._replacing: set[str] = set()     # entries whose current PDF is replaced by the download
         self._finder: Finder | None = None
         self._find_cancel = False
         self._find_current: Proposal | None = None
@@ -1696,8 +1697,16 @@ class Main(Screen):
         e = e or self._sel_entry()
         if e is None:
             return
-        if self.core.status.get(e.key) == "ok":
-            self.notify(f"{e.key} already has a file", timeout=3)
+        if self.core.status.get(e.key) == "ok" and e.key not in self._replacing:
+            cur = os.path.relpath(self.core.entry_path(e), self.core.cfg.root)
+
+            def again(ok):
+                if ok:
+                    self._replacing.add(e.key)
+                    self.download_entry(e)
+            self.app.push_screen(Choice(f"{e.key} already has a PDF", Text(cur, style=MUTED),
+                                        [("Download again (the current PDF goes to the trash once the new one "
+                                          "is there)", True), ("Cancel", False)]), again)
             return
         if self.core.entry_doi(e):
             self._run_download(e.key, "doi")
@@ -1721,7 +1730,7 @@ class Main(Screen):
                     return h.arxiv
             return ""
         try:
-            rel, url = self.core.download_pdf(key, source, find_arxiv)
+            rel, url = self.core.download_pdf(key, source, find_arxiv, replace=key in self._replacing)
             err = None
         except Exception as ex:  # noqa: BLE001
             rel, url, err = "", "", str(ex)
@@ -1730,6 +1739,7 @@ class Main(Screen):
     def _download_done(self, key: str, rel: str, url: str, err: str | None, source: str = "doi"):
         self.busy_msg = ""
         if not err:
+            self._replacing.discard(key)
             how = "arXiv version" if "arxiv.org" in url else "publisher"
             self.notify(f"{key} → {rel}\n({how}: {url[:80]})", title="downloaded", timeout=6)
             self.after_change(keep=key)
@@ -1768,6 +1778,8 @@ class Main(Screen):
                 self._run_download(key, "arxiv")
             elif c == "browser":
                 self.start_download_watch(key, url)
+            else:
+                self._replacing.discard(key)              # cancelled: the old PDF stays
         self.app.push_screen(Choice(f"Could not download {key}", body, choices,
                                     default=0 if not arxiv_tried else len(choices) - 1), done)
 
@@ -1789,6 +1801,7 @@ class Main(Screen):
             t.stop()
         self._watch_timer = None
         if getattr(self, "_watch", None) is not None:
+            self._replacing.discard(self._watch["key"])      # nothing picked up: the old PDF stays
             self._watch = None
             if self.busy_msg.startswith("Waiting for the PDF"):
                 self.busy_msg = ""
@@ -1850,12 +1863,14 @@ class Main(Screen):
                     if self._watch_timer is not None:
                         self._watch_timer.resume()
                 return
+            replace = key in self._replacing
             self.stop_download_watch()
             try:
-                rel = self.core.take_download(key, p)
+                rel = self.core.take_download(key, p, replace=replace)
             except Exception as ex:  # noqa: BLE001
                 self.notify(str(ex), title="could not use the file", severity="error", timeout=8)
                 return
+            self._replacing.discard(key)
             self.notify(f"{key} → {rel}", title="downloaded via the browser", timeout=6)
             self.after_change(keep=key)
         self.app.push_screen(Choice(f"New PDF in {self.core.cfg.downloads_dir}", body, choices), done)
