@@ -85,22 +85,26 @@ Each result is scored against the file name and the first-page text (title, auth
 | `=` | already in the library *with* a file (duplicate PDF?) |
 | `–` | nothing convincing (try `/mr` or `/arxiv` by hand) |
 
-^s skips, ^o opens the PDF, `/acceptall 95` adds/links everything scoring ≥ 95 after one confirmation, and
+⏎ on a document that is still waiting looks it up right away. ^s skips, ^o opens the PDF, `/acceptall 95` adds/links everything scoring ≥ 95 after one confirmation, and
 Esc stops the lookup. It runs at about 2 s per document (arXiv asks for ≥ 3 s between API calls). Results
 are cached in `~/.cache/bibrb/lookup.json`, so stopping and re-running is cheap; `/find refresh …` looks
 up again. Needs `pdftotext` (poppler) for the first-page text.
 
 ### Downloading PDFs
-For an entry without a document, ^l (or ⏎) opens the link picker; its first row **⇣ Download the PDF**
-(also `/download`) tries:
-1. the publisher, via the entry's DOI: the `citation_pdf_url` the article page announces, or a known URL
-   pattern (AMS journals). Requests go over IPv4, so through sshuttle / VPN your institution's
-   subscriptions apply;
-2. the arXiv version: the entry's arXiv id, or a preprint found by searching arXiv for the title.
+For an entry without a document: **^d**, `/download`, or the first row **⇣ Download the PDF** of the ^l link
+picker. bibrb first tries the publisher via the entry's DOI (the `citation_pdf_url` the article page announces,
+or a known URL pattern such as AMS journals). Requests go over IPv4, so through sshuttle / VPN your
+institution's subscriptions apply. Works with e.g. AMS, APS, EMS and Annals; Springer, Elsevier, Wiley, AIP,
+SIAM and Project Euclid block scripted downloads. If it fails (or there is no DOI), you choose:
 
-Works with e.g. AMS, APS, EMS, Annals and arXiv. Springer, Elsevier, Wiley, AIP, SIAM and Project Euclid
-block scripted downloads (bot protection), so bibrb falls back to arXiv. If that fails too, it offers to
-open the DOI in the browser; link the downloaded file with ^l. AMS's PDF server takes ~20 s to answer.
+* **arXiv version** (default): the entry's arXiv id, or a preprint found by searching arXiv for the title;
+* **browser**: bibrb opens the article page (DOI, else the entry's URL, else a Google Scholar search) and
+  watches `downloads_dir` (default `~/Downloads`). Download the PDF in the browser as usual; as soon as a new
+  PDF has finished downloading, bibrb suggests the newest one, says whether its first page contains the
+  entry's title, and on ⏎ **moves** it to `papers/Author1-…--Title.pdf` and links it. You can pick another
+  new PDF, or keep waiting; Esc stops (and after 15 minutes it stops by itself).
+
+AMS's PDF server takes ~20 s to answer.
 
 ### Published versions of preprints
 `/published` asks MathSciNet, for every arXiv preprint (arXiv id, no MR number), whether it has been published
@@ -227,7 +231,8 @@ books/
 The bib file can also live in any other repository: set `bibfile` to an absolute path (file links stay
 relative to `library`). Whenever the bib file is inside a Git repo:
 
-* **on start**, bibrb fetches and, if another machine pushed changes, offers to **pull** them (also: `/pull`).
+* **on start**, bibrb fetches in the background and, if another machine pushed changes, **pulls** them
+  and reloads (`git_pull_on_start = true`; `false`: ask first). Also: `/pull`.
   Pulling is refused while `papers.bib` has uncommitted changes, so it can never end up with conflict markers;
 * the header shows `⎇ uncommitted` / `⎇ committed`; `/commit [message]` commits and optionally pushes;
 * **on quit** (`/quit`, `^c ^c`, `^q`) with uncommitted changes: commit and push / commit only / quit anyway.

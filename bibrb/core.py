@@ -334,30 +334,91 @@ class Core:
             d = m.group(1) if m else ""
         return fetchpdf.clean_doi(d) if d else ""
 
-    def download_for_entry(self, key: str, find_arxiv=None) -> tuple[str, str]:
-        """Fetch the PDF of an entry: publisher via DOI, else its arXiv version (looked up with
-        `find_arxiv(entry) -> id` if the entry has none). Returns (relative path, source url)."""
+    def _store_pdf(self, key: str, data: bytes | None = None, src: str | None = None) -> str:
+        """Save PDF bytes (or move the file `src`) to papers/<canonical name> and link it."""
         e = self.bib.by_key[key]
-        doi, aid = self.entry_doi(e), e.arxiv_id
-        s = fetchpdf.session(self.cfg.mathscinet_ipv4)
-        try:
-            data, url = fetchpdf.fetch(doi, aid, s)
-        except fetchpdf.FetchError as ex:
-            found = find_arxiv(e) if (find_arxiv and not aid) else ""
-            if not found:
-                raise fetchpdf.FetchError(str(ex) + ("; no arXiv version found" if find_arxiv and not aid else ""))
-            data, url = fetchpdf.fetch("", found, s)
         dest = self.canonical_path(e, ".pdf")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest + ".part", "wb") as f:
-            f.write(data)
-        os.replace(dest + ".part", dest)
+        if src is not None:
+            shutil.move(src, dest)
+        else:
+            with open(dest + ".part", "wb") as f:
+                f.write(data)
+            os.replace(dest + ".part", dest)
         self.lib.scan()
         rel = os.path.relpath(dest, self.cfg.root)
         self.bib.set_field(key, "file", f":{rel}:PDF")
         self.refresh()
         self.log.append(("link", key))
-        return rel, url
+        return rel
+
+    def download_pdf(self, key: str, source: str, find_arxiv=None) -> tuple[str, str]:
+        """source 'doi': the publisher via the entry's DOI; 'arxiv': the entry's arXiv id, or one
+        found with `find_arxiv(entry) -> id`. Returns (relative path, url); raises FetchError."""
+        e = self.bib.by_key[key]
+        s = fetchpdf.session(self.cfg.mathscinet_ipv4)
+        if source == "doi":
+            doi = self.entry_doi(e)
+            if not doi:
+                raise fetchpdf.FetchError("the entry has no DOI")
+            data, url = fetchpdf.fetch(doi, "", s)
+        else:
+            aid = e.arxiv_id or (find_arxiv(e) if find_arxiv else "")
+            if not aid:
+                raise fetchpdf.FetchError("no arXiv version found")
+            data, url = fetchpdf.fetch("", aid, s)
+        return self._store_pdf(key, data), url
+
+    def download_for_entry(self, key: str, find_arxiv=None) -> tuple[str, str]:
+        """Publisher via DOI, else the arXiv version."""
+        try:
+            return self.download_pdf(key, "doi")
+        except fetchpdf.FetchError as ex:
+            try:
+                return self.download_pdf(key, "arxiv", find_arxiv)
+            except fetchpdf.FetchError as ex2:
+                raise fetchpdf.FetchError(f"{ex}; {ex2}") from None
+
+    # ------------------------------------------- pick up a browser download
+    @property
+    def downloads_dir(self) -> str:
+        return os.path.expanduser(self.cfg.downloads_dir)
+
+    def recent_downloads(self, since: float) -> list[tuple[str, float, int]]:
+        """Finished PDFs in the downloads folder modified after `since`: (path, mtime, size), newest first."""
+        out = []
+        try:
+            names = os.listdir(self.downloads_dir)
+        except OSError:
+            return out
+        for n in names:
+            if not n.lower().endswith(".pdf") or n.startswith("."):
+                continue
+            p = os.path.join(self.downloads_dir, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            if st.st_mtime >= since and st.st_size > 0:
+                out.append((p, st.st_mtime, st.st_size))
+        return sorted(out, key=lambda x: -x[1])
+
+    def title_on_first_page(self, key: str, path: str) -> int | None:
+        """How well the entry's title occurs on the PDF's first page (0–100), None if unreadable."""
+        from rapidfuzz import fuzz as _fuzz
+        from .lookup import first_page
+        e = self.bib.by_key.get(key)
+        text = first_page(path)
+        if not e or not text.strip() or len(e.title) < 8:
+            return None
+        return int(_fuzz.partial_ratio(latex.normalize(e.title), latex.normalize(text[:3000])))
+
+    def take_download(self, key: str, path: str) -> str:
+        """Move a downloaded PDF into the library under the canonical name and link it."""
+        with open(path, "rb") as f:
+            if f.read(5) != b"%PDF-":
+                raise ValueError(f"{os.path.basename(path)} is not a PDF")
+        return self._store_pdf(key, src=path)
 
     def download(self, key: str, url: str) -> str:
         e = self.bib.by_key[key]

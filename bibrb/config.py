@@ -22,6 +22,7 @@ papers_dir  = "papers"                 # where downloaded arXiv PDFs go
 export_file   = "all.bib"              # relative to library (or absolute)
 index_file    = ".bibrb/index.json"    # search index for the iPad app, written by /export ("" = off)
 export_on_quit = true                  # when quitting after changes: /export, then offer commit + push
+git_pull_on_start = true               # on start, pull new commits of the bib file's repo in the background
 # shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
 # export_run = "cp all.bib papers-f.bib"
 export_abbreviate_names = true         # Newman, Charles M. -> Newman, C.M.
@@ -39,6 +40,7 @@ export_replace = [
   ['\\_', '_'],
 ]
 viewer      = "xdg-open"
+downloads_dir = "~/Downloads"          # where the browser saves; /download picks PDFs up from here
 # editor    = "nvim"                   # default: $VISUAL / $EDITOR / vi
 # MathSciNet full search needs a subscription; access is by IP address, so it works on a
 # subscribing network, including through a VPN or sshuttle. Without access, bibrb falls back
@@ -62,11 +64,13 @@ class Config:
     export_run: str = ""                   # shell command run after the export
     index_file: str = ".bibrb/index.json"  # index for companion apps, written by /export ("" = off)
     export_on_quit: bool = True
+    git_pull_on_start: bool = True
     export_abbreviate_names: bool = True
     export_arxiv_note: bool = True
     export_drop_fields: list[str] = field(default_factory=lambda: list(DROP_FIELDS))
     export_replace: list[list[str]] = field(default_factory=lambda: [list(r) for r in REPLACE])
     viewer: str = "xdg-open"
+    downloads_dir: str = "~/Downloads"
     editor: str = ""
     mathscinet_cookie: str = ""
     mathscinet_ipv4: bool = True

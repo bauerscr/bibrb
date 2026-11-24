@@ -120,3 +120,43 @@ def test_find_ui(tmp_path, monkeypatch):
             await pilot.pause(0.3)
     asyncio.run(main())
     assert core.bib.by_key["Feld"].files == ["papers/0036613.pdf"]
+
+
+def test_find_selected_pending_is_looked_up_now(tmp_path, monkeypatch):
+    make_lib(tmp_path)
+    (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    f = finder(tmp_path)
+    import threading
+    gate = threading.Event()
+    slow_ax = f.search_arxiv
+
+    def blocked_ax(q):                 # the background lookup is stuck on its first document
+        gate.wait(10)
+        return slow_ax(q)
+    bg = L.Finder(blocked_ax, fake_mr, cache_path="", arxiv_rate=L.RateLimit(0), mr_rate=L.RateLimit(0),
+                  read_text=f.read_text)
+    calls = {"n": 0}
+
+    def get_finder(self):
+        calls["n"] += 1
+        return bg if calls["n"] == 1 else f      # first call: background worker; then: priority lookup
+    monkeypatch.setattr(Main, "_get_finder", get_finder)
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            scr = app.screen
+            await pilot.press(*"/find", "enter")
+            await pilot.pause(0.3)
+            names = [p.file.name for p in scr.items]
+            scr.results.cursor = names.index("0036613.pdf")
+            assert scr.selected().status == "pending"
+            await pilot.press("enter")
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if type(app.screen).__name__ == "Choice":
+                    break
+            assert app.screen.choices[0][0] == "Add and link 0036613.pdf"
+            gate.set()
+    asyncio.run(main())

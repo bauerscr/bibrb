@@ -149,3 +149,25 @@ def test_pull_refused_with_local_changes(setup):
     a = Core(cfg)
     a.delete("A")
     assert a.pull() == (False, "papers.bib has uncommitted changes: /commit first, then /pull")
+
+
+def test_pull_on_start(setup, tmp_path):
+    cfg, repo, remote = setup
+    b_dir, cfg_b = _machine_b(cfg, remote, tmp_path)
+    (b_dir / "papers.bib").write_text(BIB + "\n@Article{NEW,\n  title = {From machine B},\n}\n")
+    git("commit", "-qam", "new entry on B", cwd=b_dir)
+    git("push", "-q", cwd=b_dir)
+    core = Core(cfg)
+    assert "NEW" not in core.bib.by_key
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            for _ in range(50):
+                await pilot.pause(0.1)
+                if "NEW" in core.bib.by_key:
+                    break
+            assert type(app.screen).__name__ == "Main"          # no question asked
+            assert "NEW" in [e.key for e in app.screen.items]
+    asyncio.run(main())
+    assert core.git_behind() == 0

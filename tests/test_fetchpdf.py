@@ -56,7 +56,7 @@ def test_picker_download_row(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=[]))
     got = []
-    monkeypatch.setattr(core, "download_for_entry", lambda key, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
+    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
 
     async def main():
         app = BibApp(core)
@@ -89,41 +89,101 @@ def test_external_programs_do_not_get_the_terminal(monkeypatch):
     assert seen["stdin"] is subprocess.DEVNULL and seen["start_new_session"]
 
 
-def test_failed_download_dialog_defaults_to_ok(tmp_path, monkeypatch):
+def test_failed_download_offers_arxiv_then_browser(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=[]))
+    calls = []
 
-    def fail(key, f=None):
-        raise fetchpdf.FetchError("link.springer.com: not a PDF (no access?)")
-    monkeypatch.setattr(core, "download_for_entry", fail)
+    def fail(key, source, f=None):
+        calls.append(source)
+        raise fetchpdf.FetchError(f"{source} failed")
+    monkeypatch.setattr(core, "download_pdf", fail)
     opened = []
     from bibrb import app as A
     monkeypatch.setattr(A, "open_external", lambda *a: opened.append(a))
+
+    async def wait_choice(app, pilot):
+        for _ in range(30):
+            await pilot.pause(0.1)
+            if type(app.screen).__name__ == "Choice":
+                return
 
     async def main():
         app = BibApp(core)
         async with app.run_test(size=(140, 36)) as pilot:
             scr = app.screen
             await pilot.press(*"/download", "enter")
-            for _ in range(30):
-                await pilot.pause(0.1)
-                if type(app.screen).__name__ == "Choice":
-                    break
-            assert app.screen.choices[0] == ("OK", None)
-            await pilot.press("enter")
+            await wait_choice(app, pilot)
+            assert [c for _, c in app.screen.choices] == ["arxiv", "browser", None]
+            await pilot.press("enter")                      # default: try arXiv
+            await pilot.pause(0.3)
+            await wait_choice(app, pilot)
+            assert [c for _, c in app.screen.choices] == ["browser", None]
+            await pilot.press("enter")                      # default now: Cancel
             await pilot.pause(0.2)
-            assert app.screen is scr and not opened
+            assert app.screen is scr and not opened and calls == ["doi", "arxiv"]
             await pilot.press(*"doe")
             await pilot.pause(0.1)
             assert scr.input.value == "doe" and len(scr.items) == 1
     asyncio.run(main())
 
 
+def test_pick_up_browser_download(tmp_path, monkeypatch):
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    (tmp_path / "papers").mkdir()
+    (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, Jane},\n  title = {A long enough title},\n"
+                                         "  doi = {10.1/abc},\n}\n")
+    (downloads / "old.pdf").write_bytes(b"%PDF-1.4 old")
+    import os as _os
+    _os.utime(downloads / "old.pdf", (1, 1))                 # downloaded long ago: never suggested
+    core = Core(Config(library=str(tmp_path), folders=["papers"], downloads_dir=str(downloads)))
+    monkeypatch.setattr(core, "download_pdf", lambda key, source, f=None: (_ for _ in ()).throw(
+        fetchpdf.FetchError("blocked")))
+    monkeypatch.setattr(core, "title_on_first_page", lambda key, path: 97)
+    opened = []
+    from bibrb import app as A
+    monkeypatch.setattr(A, "open_external", lambda *a: opened.append(a))
+
+    async def wait_choice(app, pilot, t=60):
+        for _ in range(t):
+            await pilot.pause(0.1)
+            if type(app.screen).__name__ == "Choice":
+                return
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            scr = app.screen
+            await pilot.press("ctrl+d")
+            await wait_choice(app, pilot)
+            await pilot.press("2")                                   # open in the browser
+            await pilot.pause(0.3)
+            assert opened and opened[0][1] == "https://doi.org/10.1/abc"
+            assert scr.busy_msg.startswith("Waiting for the PDF of A")
+            (downloads / "s00440-024.pdf.crdownload").write_bytes(b"partial")   # still downloading
+            await pilot.pause(1.5)
+            assert type(app.screen).__name__ == "Main"
+            (downloads / "s00440-024.pdf.crdownload").rename(downloads / "s00440-024.pdf")
+            (downloads / "s00440-024.pdf").write_bytes(b"%PDF-1.5 the article")
+            await wait_choice(app, pilot)
+            assert app.screen.choices[0][1] == ("take", str(downloads / "s00440-024.pdf"))
+            assert all("old.pdf" not in str(c) for _, c in app.screen.choices)
+            await pilot.press("1")
+            await pilot.pause(0.3)
+            assert scr.busy_msg == ""
+    asyncio.run(main())
+    e = core.bib.by_key["A"]
+    assert e.files == ["papers/Doe--A-long-enough-title.pdf"] and core.status["A"] == "ok"
+    assert (tmp_path / "papers" / "Doe--A-long-enough-title.pdf").read_bytes() == b"%PDF-1.5 the article"
+    assert not (downloads / "s00440-024.pdf").exists() and (downloads / "old.pdf").exists()
+
+
 def test_ctrl_d_downloads(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Article{A,\n  author = {Doe, J.},\n  title = {T},\n  doi = {10.1/abc},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=[]))
     got = []
-    monkeypatch.setattr(core, "download_for_entry", lambda key, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
+    monkeypatch.setattr(core, "download_pdf", lambda key, src, f=None: (got.append(key), ("papers/x.pdf", "u"))[1])
 
     async def main():
         app = BibApp(core)
