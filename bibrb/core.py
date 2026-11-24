@@ -14,7 +14,7 @@ from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw
 from . import duplicates, export, fetchpdf, gitsync, index, journals, versions
 from .config import Config
-from .filters import Filter, author_counts, journal_counts, sort_entries
+from .filters import Filter, author_counts, group_counts, groups_of, journal_counts, sort_entries
 from .pdfs import DocFile, Library
 from .sources import Hit, USER_AGENT
 from .sources.mathscinet import MathSciNet
@@ -53,6 +53,7 @@ class Core:
         self._titles = [latex.normalize(e.title) for e in self.bib.entries]
         self.journals = journal_counts(self.bib.entries)
         self.authors = author_counts(self.bib.entries)
+        self.groups = group_counts(self.bib.entries)
         self._order = {e.key: i for i, e in enumerate(self.bib.entries)}
 
     def reload_if_changed(self) -> bool:
@@ -268,6 +269,16 @@ class Core:
             raise OSError(r.stderr.strip() or f"gio trash failed for {d.rel}")
         self.lib.scan()
         self.refresh()
+
+    def set_groups(self, key: str, groups: list[str]):
+        """Set the entry's groups (JabRef style "A, B"); an empty list removes the field."""
+        e = self.bib.by_key[key]
+        clean = list(dict.fromkeys(g.strip() for g in groups if g.strip()))
+        if clean == groups_of(e):
+            return
+        self.bib.set_field(key, "groups", ", ".join(clean) if clean else None)
+        self.refresh()
+        self.log.append(("group", key))
 
     def duplicate_groups(self):
         return duplicates.find_groups(self.bib.entries, self.status)

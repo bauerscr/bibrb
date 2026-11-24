@@ -27,6 +27,7 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | ^o | open the document / the arXiv or MathSciNet page |
 | ^e | edit the entry in `$EDITOR` (validated before saving) |
 | ^y | copy the citation key |
+| ^g | groups of the selected entry: ⏎ adds / removes a group, typing a new name creates one; reopens after each change, Esc closes (also `/groups`) |
 | ^d | download the PDF of the selected entry (DOI, else arXiv; see below) |
 | ^p | arXiv preprint: look for the published version on MathSciNet (see below) |
 | del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/match`, `/eprints`, `/published`, `/versions`; its PDF can go to the trash), one entry of a duplicate group (`/duplicates`), or the document itself, moved to the trash (`/files`, `/find`). While editing text, Del deletes the character after the cursor as usual |
@@ -38,7 +39,7 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 
 ### Filter and sort
 ```
-/filter au:Bauerschmidt au:Bodineau y:2015-2024 j:Comm. Math. Phys.
+/filter au:Bauerschmidt au:Bodineau y:2015-2024 j:Comm. Math. Phys. g:RG
 /sort author        # last name, then year      (also: author desc)
 /sort year desc     # newest first, then last name   (also: year)
 ```
@@ -47,6 +48,8 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 * `j:` Tab autocompletes from the journals in `papers.bib` (with counts). Matching understands
   abbreviations, so `j:J. Stat. Phys.` also catches `J. Statist. Phys.` and `Journal of Statistical Physics`;
   several `j:` are OR-ed.
+* `g:` group (JabRef `groups` field); Tab autocompletes the group names with counts. Whole names, case-insensitive
+  (`g:Spin` is not `g:Spin glass`); several `g:` must all match.
 * Filter and sort stay active (shown above the prompt) and combine with the search text.
   `/filter` + Tab edits the current filter; `/filter` alone, `/sort default`, or Esc on an empty prompt clears them.
 

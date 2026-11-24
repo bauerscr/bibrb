@@ -61,7 +61,8 @@ class Command:
 
 
 COMMANDS = [
-    Command("filter", "[au: y: j:]", "filter by author, year, journal (tab completes; empty clears)", ("f",)),
+    Command("filter", "[au: y: j: g:]", "filter by author, year, journal, group (tab completes; empty clears)", ("f",)),
+    Command("groups", "", "add / remove groups of the selected entry                ^g", ("group",)),
     Command("sort", "[author|year]", "sort by last name then year, or year then last name"),
     Command("arxiv", "[query]", "search arXiv (empty: use selected entry / file)", ("a",)),
     Command("mr", "[query]", "search MathSciNet (au: ti: y:, or MR number)", ("mathscinet", "m")),
@@ -294,6 +295,7 @@ class Help(ModalScreen):
                      ("^y", "copy citation key"),
                      ("^p", "arXiv preprint: look for the published version (MathSciNet)"),
                      ("^d", "download the PDF of the selected entry (DOI, else arXiv)"),
+                     ("^g", "add / remove groups of the selected entry"),
                      ("del", "delete the selected entry (asks; the PDF can go to the trash)"),
                      ("^s", "match: skip suggestion"),
                      ("^r", "reload papers.bib and rescan folders"),
@@ -304,7 +306,7 @@ class Help(ModalScreen):
             t.append(d + "\n")
         t.append("\nFilters\n", style=f"bold {CORAL}")
         t.append("  +pdf  has a file    -pdf  no file    !pdf  file missing on disk\n")
-        t.append("  /filter au:Bauerschmidt au:Bodineau y:2020-2024 j:Comm. Math. Phys.\n")
+        t.append("  /filter au:Bauerschmidt au:Bodineau y:2020-2024 j:Comm. Math. Phys. g:RG\n")
         t.append("      authors must all match · y:2020, 2020-, -1990 · several j: are OR-ed · tab completes\n",
                  style=MUTED)
         t.append("  /sort author | author desc | year | year desc | default\n")
@@ -340,6 +342,7 @@ class Main(Screen):
         Binding("delete", "delete_key", show=False, priority=True),
         Binding("ctrl+p", "publish_one", show=False, priority=True),
         Binding("ctrl+d", "download", show=False, priority=True),
+        Binding("ctrl+g", "groups", show=False, priority=True),
     ]
 
     def __init__(self, core: Core):
@@ -445,7 +448,8 @@ class Main(Screen):
             a = arg.strip().lower()
             return [Completion(k, cmd + k, d) for k, d in flt.SORTS.items() if not a or k.startswith(a)]
         return [Completion(lab, None if new == "" and lab != "clear" else cmd + new, det)
-                for lab, new, det in flt.complete(arg, self.core.journals, self.core.authors)]
+                for lab, new, det in flt.complete(arg, self.core.journals, self.core.authors,
+                                                  groups=self.core.groups)]
 
     def update_status(self):
         st = self.query_one("#status", Static)
@@ -467,7 +471,7 @@ class Main(Screen):
 
     def update_hints(self):
         h = {
-            "library": "⏎ open pdf · ^l link · ^d download · ^e edit · ^y copy key · ^p published? · del delete · ? help",
+            "library": "⏎ open pdf · ^l link · ^d download · ^g groups · ^e edit · ^y key · ^p published? · del delete · ? help",
             "arxiv": "⏎ search · ⏎ again to add selected · ^o abstract · esc back",
             "mr": "⏎ search · ⏎ again to add selected · ^o MathSciNet page · esc back",
             "files": "⏎ link to entry · ^o open · /arxiv /mr find online for this file · esc back",
@@ -1130,7 +1134,9 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n == "published":
+        if n == "groups":
+            self.action_groups()
+        elif n == "published":
             self.start_publish(arg)
         elif n == "versions":
             self.start_versions(arg)
@@ -1776,6 +1782,63 @@ class Main(Screen):
         self.app.push_screen(Picker("Link a document", sub, initial, filt, render,
                                     lambda it: it[0] != "__download__" and
                                     open_external(self.core.cfg.viewer, it[0].path)), done)
+
+    # groups --------------------------------------------------------------------
+    def action_groups(self, e: Entry | None = None):
+        """^g: toggle the groups of the selected entry (reopens after each change; Esc closes)."""
+        if e is None:
+            x = self.selected() if self.effective_mode != "cmd" else None
+            e = x if isinstance(x, Entry) else self._sel_entry()
+        if e is None:
+            return
+        e = self.core.bib.by_key.get(e.key, e)
+        mine = flt.groups_of(e)
+        mine_n = {latex.normalize(g) for g in mine}
+        everything = sorted(set(self.core.groups) | set(mine), key=lambda g: (-self.core.groups.get(g, 0), g))
+        initial = [("group", g) for g in everything]
+
+        def filt(q):
+            qn = latex.normalize(q.strip())
+            rows = [("group", g) for g in everything if qn in latex.normalize(g)]
+            if q.strip() and qn not in {latex.normalize(g) for g in everything}:
+                rows.append(("new", q.strip()))
+            return rows
+
+        def render(item, width=0):
+            kind, g = item
+            t = Text(no_wrap=True, overflow="ellipsis")
+            if kind == "new":
+                t.append("  + new group  ", style=f"bold {CORAL}")
+                t.append(g, style="bold")
+                return t
+            member = latex.normalize(g) in mine_n
+            t.append("✓ " if member else "  ", style=f"bold {GREEN}")
+            t.append(g, style="bold" if member else "")
+            t.append(f"  {self.core.groups.get(g, 0)}", style=MUTED)
+            return t
+
+        def done(item):
+            if item is None:
+                return
+            kind, g = item
+            if latex.normalize(g) in mine_n:
+                new = [x for x in mine if latex.normalize(x) != latex.normalize(g)]
+                verb = "removed from"
+            else:
+                new = mine + [g]
+                verb = "added to"
+            try:
+                self.core.set_groups(e.key, new)
+            except Exception as ex:  # noqa: BLE001
+                self.notify(str(ex), title="groups", severity="error", timeout=6)
+                return
+            self.notify(f"{e.key} {verb} {g}", timeout=2)
+            self.after_change(keep=e.key)
+            self.action_groups(self.core.bib.by_key.get(e.key))          # reopen for the next change
+
+        sub = Text.assemble((f"{e.key}  ", f"bold {CORAL}"), (e.title, MUTED),
+                            ("\n⏎ adds / removes the group · type a new name to create one · esc closes", MUTED))
+        self.app.push_screen(Picker("Groups", sub, initial, filt, render), done)
 
     # download a PDF for an entry ---------------------------------------------
     def action_download(self):

@@ -18,8 +18,14 @@ from dataclasses import dataclass, field
 
 from . import latex
 
-FIELD_RE = re.compile(r"(?:^|(?<=\s))(au|a|author|y|year|j|journal):", re.I)
-CANON = {"au": "au", "a": "au", "author": "au", "y": "y", "year": "y", "j": "j", "journal": "j"}
+FIELD_RE = re.compile(r"(?:^|(?<=\s))(au|a|author|y|year|j|journal|g|group|groups):", re.I)
+CANON = {"au": "au", "a": "au", "author": "au", "y": "y", "year": "y", "j": "j", "journal": "j",
+         "g": "g", "group": "g", "groups": "g"}
+
+
+def groups_of(e) -> list[str]:
+    """The entry's groups (JabRef: comma separated)."""
+    return [g.strip() for g in re.split(r"[,;]", e.get("groups")) if g.strip()]
 
 
 def split_fields(arg: str) -> list[tuple[str, str]]:
@@ -91,6 +97,7 @@ def _norm_names(e) -> str:
 class Filter:
     authors: list[str] = field(default_factory=list)
     journals: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
     year_lo: int | None = None
     year_hi: int | None = None
 
@@ -99,7 +106,7 @@ class Filter:
         f = cls()
         fields = split_fields(arg)
         if arg.strip() and not fields:
-            raise ValueError("use au:name  y:2020-2024  j:journal")
+            raise ValueError("use au:name  y:2020-2024  j:journal  g:group")
         for k, v in fields:
             if not v:
                 continue
@@ -107,6 +114,8 @@ class Filter:
                 f.authors += [a.strip() for a in re.split(r"[,;]| and ", v) if a.strip()]
             elif k == "j":
                 f.journals.append(v)
+            elif k == "g":
+                f.groups.append(v)
             elif k == "y":
                 m = re.fullmatch(r"(\d{4})?\s*(-|–|\.\.)?\s*(\d{4})?", v)
                 if not m or not (m.group(1) or m.group(3)):
@@ -118,7 +127,7 @@ class Filter:
 
     @property
     def active(self) -> bool:
-        return bool(self.authors or self.journals or self.year_lo or self.year_hi)
+        return bool(self.authors or self.journals or self.groups or self.year_lo or self.year_hi)
 
     def matches(self, e) -> bool:
         if self.year_lo or self.year_hi:
@@ -135,6 +144,10 @@ class Filter:
             j, fj = journal_of(e), e.get("fjournal")
             if not any(journal_matches(x, j, fj) for x in self.journals):
                 return False
+        if self.groups:                       # whole group names; all must match
+            mine = {latex.normalize(g) for g in groups_of(e)}
+            if not all(latex.normalize(g) in mine for g in self.groups):
+                return False
         return True
 
     def describe(self) -> str:
@@ -146,6 +159,7 @@ class Filter:
             else:
                 parts.append(f"y:{self.year_lo or ''}-{self.year_hi or ''}")
         parts += [f"j:{j}" for j in self.journals]
+        parts += [f"g:{g}" for g in self.groups]
         return " ".join(parts)
 
 
@@ -208,7 +222,12 @@ def author_counts(entries) -> Counter:
     return Counter(n for e in entries for n in e.last_names if n)
 
 
-def complete(arg: str, journals: Counter, authors: Counter, limit: int = 60) -> list[tuple[str, str, str]]:
+def group_counts(entries) -> Counter:
+    return Counter(g for e in entries for g in groups_of(e))
+
+
+def complete(arg: str, journals: Counter, authors: Counter, limit: int = 60,
+             groups: Counter | None = None) -> list[tuple[str, str, str]]:
     """Completions for the /filter argument.  Returns (label, new_arg, detail)."""
     ms = list(FIELD_RE.finditer(arg))
     out: list[tuple[str, str, str]] = []
@@ -229,10 +248,15 @@ def complete(arg: str, journals: Counter, authors: Counter, limit: int = 60) -> 
             cands = [(a, c) for a, c in authors.items() if latex.normalize(a).startswith(pl)]
             cands.sort(key=lambda ac: (-ac[1], ac[0]))
             out += [(a, head + pre + a + " ", f"{c}") for a, c in cands[:limit]]
+        elif fld == "g":
+            cands = [(g, c) for g, c in (groups or {}).items() if not p or p in latex.normalize(g)]
+            cands.sort(key=lambda gc: (not latex.normalize(gc[0]).startswith(p), -gc[1], gc[0]))
+            out += [(g, head + g + " ", f"{c}") for g, c in cands[:limit]]
         elif fld == "y" and not partial.strip():
             out.append(("2020  ·  2015-2020  ·  2020-  ·  -1990", "", "year or range"))
     sep = "" if not arg or arg.endswith(" ") else " "
-    for f, help_ in (("au:", "author last name"), ("y:", "year or range"), ("j:", "journal (autocompletes)")):
+    for f, help_ in (("au:", "author last name"), ("y:", "year or range"), ("j:", "journal (autocompletes)"),
+                     ("g:", "group (autocompletes)")):
         out.append((f, arg + sep + f, help_))
     if not arg.strip():
         out.append(("clear", "", "remove all filters"))
