@@ -86,7 +86,7 @@ def test_find_ui(tmp_path, monkeypatch):
         async with app.run_test(size=(140, 36)) as pilot:
             scr = app.screen
             await pilot.pause(0.1)
-            await pilot.press(*"/find", "enter")
+            await pilot.press(*"/find papers", "enter")
             for _ in range(50):
                 await pilot.pause(0.1)
                 if not scr.busy_msg:
@@ -159,4 +159,112 @@ def test_find_selected_pending_is_looked_up_now(tmp_path, monkeypatch):
                     break
             assert app.screen.choices[0][0] == "Add and link 0036613.pdf"
             gate.set()
+    asyncio.run(main())
+
+
+def test_no_match_offers_search_and_returns_to_find(tmp_path, monkeypatch):
+    make_lib(tmp_path)
+    (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    monkeypatch.setattr(Main, "_get_finder", lambda self: finder(tmp_path))
+    found = Hit("mathscinet", "MR5", "Nothing to see here", ["Smith, John"], "2001", mrnumber="5",
+                bibtex="@Article{MR5,\n  author = {Smith, John},\n  title = {Nothing to see here},\n}")
+    queries = []
+    monkeypatch.setattr(core.msn, "search", lambda q: (queries.append(q), [found])[1])
+
+    async def wait_choice(app, pilot):
+        for _ in range(40):
+            await pilot.pause(0.1)
+            if type(app.screen).__name__ == "Choice":
+                return
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(150, 36)) as pilot:
+            scr = app.screen
+            await pilot.press(*"/find", "enter")
+            for _ in range(50):
+                await pilot.pause(0.1)
+                if not scr.busy_msg:
+                    break
+            scr.results.cursor = [p.file.name for p in scr.items].index("Smith--Nothing-to-see-here.pdf")
+            await pilot.press("enter")
+            await wait_choice(app, pilot)
+            kinds = [c for _, c in app.screen.choices]
+            assert kinds == ["mr", "arxiv", "open", "skip", None]
+            assert app.screen.choices[0][0] == "Search MathSciNet:  au:Smith ti:Nothing ti:see ti:here"
+            await pilot.press("1")                                 # search MathSciNet
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if scr.hits["mr"]:
+                    break
+            assert scr.mode == "mr" and queries == ["au:Smith ti:Nothing ti:see ti:here"]
+            await pilot.press("enter")                             # add the hit …
+            await wait_choice(app, pilot)
+            assert app.screen.choices[0][0] == "Add and link Smith--Nothing-to-see-here.pdf"
+            await pilot.press("1")
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if scr.mode == "find":
+                    break
+            assert scr.mode == "find"                              # … and back in /find
+            assert "Smith--Nothing-to-see-here.pdf" not in [p.file.name for p in scr.proposals]
+    asyncio.run(main())
+    assert core.bib.by_key["MR5"].files == ["papers/Smith--Nothing-to-see-here.pdf"]
+
+
+def test_find_cursor_stays_when_results_arrive(tmp_path, monkeypatch):
+    (tmp_path / "papers").mkdir()
+    for i in range(40):
+        (tmp_path / "papers" / f"Author{i:02d}--Some-title-{i}.pdf").write_bytes(b"%PDF")
+    (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    import threading
+    release = threading.Event()
+
+    def slow_mr(q):
+        release.wait(10)
+        return []
+    monkeypatch.setattr(Main, "_get_finder", lambda self: L.Finder(lambda q: [], slow_mr, cache_path="",
+                        arxiv_rate=L.RateLimit(0), mr_rate=L.RateLimit(0), read_text=lambda p: ""))
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(120, 24)) as pilot:          # short window: the list scrolls
+            scr = app.screen
+            await pilot.press(*"/find papers", "enter")
+            await pilot.pause(0.3)
+            for _ in range(25):
+                await pilot.press("down")
+            await pilot.pause(0.1)
+            sel, row = scr.selected().file.rel, scr.results.cursor - scr.results.top
+            assert scr.results.top > 0
+            release.set()                                          # results for all documents arrive
+            for _ in range(60):
+                await pilot.pause(0.1)
+                if not scr.busy_msg:
+                    break
+            assert all(p.status == "none" for p in scr.proposals)
+            assert scr.selected().file.rel == sel                  # same document selected …
+            assert scr.results.cursor - scr.results.top == row     # … on the same screen line
+    asyncio.run(main())
+
+
+def test_find_without_words_looks_nothing_up(tmp_path, monkeypatch):
+    make_lib(tmp_path)
+    (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    calls = []
+    monkeypatch.setattr(Main, "_get_finder", lambda self: L.Finder(lambda q: (calls.append(q), [])[1],
+                        lambda q: (calls.append(q), [])[1], cache_path="", arxiv_rate=L.RateLimit(0),
+                        mr_rate=L.RateLimit(0), read_text=lambda p: ""))
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            scr = app.screen
+            await pilot.press(*"/find", "enter")
+            await pilot.pause(0.5)
+            assert scr.mode == "find" and len(scr.items) == 4 and not scr.busy_msg
+            assert all(p.status == "pending" for p in scr.proposals) and calls == []
     asyncio.run(main())

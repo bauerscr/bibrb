@@ -68,8 +68,9 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 | `/eprints [words]` | find missing arXiv ids and add them as `eprint` (see below) |
 
 ### Finding entries for documents without one
-`/find` goes through the unlinked documents (`/find papers/Ab`, `/find inbox`: only paths containing the
-words) and looks each one up online, in the background:
+`/find` lists the unlinked documents; ⏎ on one looks it up online right away. `/find <words>` looks up all
+unlinked documents whose path contains the words, in the background: `/find papers`, `/find books`,
+`/find papers/Ab`, `/find inbox` (loose files in the library root). The lookup:
 
 * **arXiv id** in the file name or in the arXiv stamp on the first page → the arXiv entry, or rather the
   **published version from MathSciNet** if there is one;
@@ -83,7 +84,7 @@ Each result is scored against the file name and the first-page text (title, auth
 | `+ 100 MR` | new entry: ⏎ opens the add dialog ("Add and link …") |
 | `⇢` | the paper is already in the library without a file: ⏎ links the file to that entry |
 | `=` | already in the library *with* a file (duplicate PDF?) |
-| `–` | nothing convincing (try `/mr` or `/arxiv` by hand) |
+| `–` | nothing convincing: ⏎ offers to add the best guess anyway, to search MathSciNet or arXiv (query from the file name and the PDF's first page, editable), to open the PDF, or to skip; after adding (or Esc) you are back in the `/find` list |
 
 ⏎ on a document that is still waiting looks it up right away. ^s skips, ^o opens the PDF, `/acceptall 95` adds/links everything scoring ≥ 95 after one confirmation, and
 Esc stops the lookup. It runs at about 2 s per document (arXiv asks for ≥ 3 s between API calls). Results

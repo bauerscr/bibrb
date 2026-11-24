@@ -45,10 +45,11 @@ class VList(Widget):
         self.top = 0
 
     # ------------------------------------------------------------ api
-    def set_items(self, items: list, cursor: int = 0):
+    def set_items(self, items: list, cursor: int = 0, top: int = 0):
+        """Replace the items; `top` keeps the scroll position (the cursor is kept visible)."""
         self.items = list(items)
         self._cursor = max(0, min(cursor, len(self.items) - 1)) if self.items else 0
-        self.top = 0
+        self.top = max(0, top)
         self._scroll_to_cursor()
         self.refresh()
         self.post_message(self.Highlighted(self, self.selected))

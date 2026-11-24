@@ -68,7 +68,7 @@ COMMANDS = [
     Command("uniformize", "[all]", "unify spellings of journal names (recommends ISO 4)", ("journals",)),
     Command("as", "<journal>", "uniformize: use this name for the selected journal"),
     Command("files", "", "documents not linked to any entry"),
-    Command("find", "[words]", "find BibTeX online for unlinked documents (MathSciNet / arXiv)"),
+    Command("find", "[words]", "unlinked documents: ⏎ finds BibTeX online; with words (papers, books, inbox) all"),
     Command("match", "", "suggest entry ↔ file links for unlinked PDFs"),
     Command("library", "", "back to the library", ("lib", "l")),
     Command("nopdf", "", "library: entries without a file  (same as typing -pdf)"),
@@ -370,6 +370,7 @@ class Main(Screen):
         self.publish_props: list[pub.PublishProposal] = []
         self._quit_exported = False
         self._replacing: set[str] = set()     # entries whose current PDF is replaced by the download
+        self._from_find = False               # an /mr or /arxiv search started from a /find row
         self._finder: Finder | None = None
         self._find_cancel = False
         self._find_current: Proposal | None = None
@@ -476,7 +477,7 @@ class Main(Screen):
             "versions": "⏎ download newer version and replace · ^o open arXiv page · ^s skip · /acceptall update all · esc back",
             "eprints": "⏎ add arXiv id · ^s skip · ^o open arXiv page · /acceptall add all found · esc stop/back",
             "dups": "⏎ choose which to keep · ^s not duplicates · /acceptall merge ■ groups · esc back",
-            "find": "⏎ add / link · ^s skip · ^o open file · /mr /arxiv by hand · /acceptall 95 · esc stop/back",
+            "find": "⏎ add / link (no match: search MathSciNet / arXiv) · ^s skip · ^o open file · /acceptall 95 · esc stop/back",
             "cmd": "⏎ run · tab complete · esc cancel",
         }[self.effective_mode]
         if self.effective_mode == "cmd" and isinstance(self.selected(), Completion):
@@ -521,7 +522,35 @@ class Main(Screen):
         self.refresh_list()
 
     # ---------------------------------------------------------- list
-    def refresh_list(self, keep: object = None):
+    @staticmethod
+    def _item_id(x):
+        """Identity of a row that survives rebuilding the list (results replace their objects)."""
+        if isinstance(x, Entry):
+            return ("e", x.key)
+        if isinstance(x, Proposal):
+            return ("p", x.file.rel)
+        if isinstance(x, DocFile):
+            return ("f", x.rel)
+        if isinstance(x, (ep.EprintProposal, pub.PublishProposal, vers.VersionCheck)):
+            return (type(x).__name__, x.key)
+        if isinstance(x, DupGroup):
+            return ("d", tuple(x.keys))
+        if isinstance(x, JGroup):
+            return ("j", x.target)
+        if isinstance(x, Hit):
+            return ("h", x.source, x.key)
+        if isinstance(x, tuple) and len(x) == 3:
+            return ("m", x[0].key, x[1].rel)
+        return ("o", id(x))
+
+    def refresh_list(self, keep: object = None, stay: bool = False):
+        """Rebuild the list.  `keep`: select this item.  `stay`: keep the selected item selected
+        and on the same screen line (for results arriving in the background)."""
+        if stay:
+            sel = self.selected()
+            old_cursor = self.results.cursor or 0
+            old_row = old_cursor - self.results.top
+            old_top = self.results.top
         q = self.input.value
         mode = self.effective_mode
         if mode == "cmd" and " " in q and CMD_BY_NAME.get(q[1:].split(" ")[0].lower()) in (
@@ -600,7 +629,15 @@ class Main(Screen):
                     break
         self.results.set_empty("⏎ to search" if mode in ("arxiv", "mr") else
                                ("working…" if mode == "match" and self.busy_msg else "no matches"))
-        self.results.set_items(self.items, idx)
+        top = 0
+        if stay:
+            want = self._item_id(sel) if sel is not None else None
+            found = next((i for i, x in enumerate(self.items) if self._item_id(x) == want), None)
+            if found is not None:
+                idx, top = found, max(0, found - old_row)
+            else:                                   # the selected row went away: stay where we were
+                idx, top = min(old_cursor, max(0, len(self.items) - 1)), old_top
+        self.results.set_items(self.items, idx, top)
         self.update_hints()
         self.update_status()
 
@@ -928,7 +965,7 @@ class Main(Screen):
         t.append(p.file.rel + "\n", style=MUTED)
         if p.file.folder == "":
             t.append("in library root: will be moved to papers/ when linked\n", style=YELLOW)
-        msg = {"pending": "waiting for lookup…", "none": "no convincing match",
+        msg = {"pending": "waiting for lookup…" if self.busy_msg else "⏎ looks it up", "none": "no convincing match",
                "error": "lookup failed", "add": "⏎ add this entry and link the file",
                "existing": f"already in the library as {p.entry_key}: ⏎ link the file to it",
                "dup": f"already in the library as {p.entry_key}, which has a file (duplicate PDF?)"}[p.status]
@@ -938,7 +975,7 @@ class Main(Screen):
         if p.hit:
             t.append(f"score {p.score:.0f}\n", style=MUTED)
             return Group(t, Text(""), self.preview_hit(p.hit))
-        t.append("\nTry /mr or /arxiv to search by hand for this file.", style=MUTED)
+        t.append("\n⏎ to search MathSciNet or arXiv for this file.", style=MUTED)
         return t
 
     def preview_file(self, d: DocFile):
@@ -1039,6 +1076,8 @@ class Main(Screen):
             self.input.value = ""
             if self.mode in ("arxiv", "mr"):
                 self.refresh_list()
+        elif self.mode in ("arxiv", "mr") and self._from_find:
+            self._back_to_find()
         elif self.mode != "library":
             self.set_mode("library")
         elif self.filter.active or self.sort is not None:
@@ -1305,8 +1344,9 @@ class Main(Screen):
         return self._finder
 
     def start_find(self, arg: str = ""):
-        """/find [refresh] [words…]: look up unlinked documents whose path contains all words
-        ('inbox' = loose files in the library root)."""
+        """/find: list the unlinked documents; ⏎ looks one up.  /find <words>: look up all unlinked
+        documents whose path contains the words, in the background ('papers', 'books', 'inbox' =
+        loose files in the library root; 'refresh' ignores cached results)."""
         words = arg.split()
         refresh = "refresh" in words
         inbox = "inbox" in words
@@ -1320,6 +1360,18 @@ class Main(Screen):
         self.proposals = [Proposal(d) for d in files]
         self._find_cancel = False
         self.set_mode("find", "")
+        if not (terms or inbox):
+            # no words: just the list; cached results are shown, the rest is looked up on ⏎
+            f = self._get_finder()
+            if not refresh:
+                self.proposals = [f.cached(d) or Proposal(d) for d in files]
+                for p in self.proposals:
+                    if p.status != "pending":
+                        self._found(p, p, 0, 0)
+                self.refresh_list()
+            self.notify(f"{len(files)} unlinked documents · ⏎ looks one up · /find <words> looks up all "
+                        "matching ones (e.g. /find papers, /find books, /find inbox)", title="find", timeout=8)
+            return
         self.busy_msg = f"Looking up 0/{len(files)} documents…"
         self._find_worker(list(self.proposals), refresh)
 
@@ -1352,10 +1404,8 @@ class Main(Screen):
         if self.busy_msg and total:
             self.busy_msg = f"Looking up {done}/{total} documents…"
         if self.mode == "find" and not self.input.value.startswith("/"):
-            cur = self.results.cursor or 0
             sel = self.selected()
-            self.refresh_list()
-            self.results.cursor = cur
+            self.refresh_list(stay=True)
             if sel is old:
                 self.update_preview()
 
@@ -1370,10 +1420,7 @@ class Main(Screen):
             self.results.cursor = next((i for i, x in enumerate(self.items) if x is new), self.results.cursor or 0)
             if new.status == "pending":
                 return
-            if new.hit is None:
-                self.notify(f"{new.file.name}: {new.note or 'no match'}: try /mr or /arxiv", timeout=4)
-                return
-            self.accept_proposal(new)
+            self.accept_proposal(new)            # add / link dialog, or the no-match options
 
     def _find_done(self, cancelled: bool):
         self.busy_msg = ""
@@ -1384,10 +1431,8 @@ class Main(Screen):
                     title="find", timeout=8)
 
     def _drop_proposal(self, p: Proposal):
-        cur = self.results.cursor or 0
         self.proposals = [q for q in self.proposals if q is not p and q.file.rel != p.file.rel]
-        self.refresh_list()
-        self.results.cursor = cur
+        self.refresh_list(stay=True)
 
     def accept_proposal(self, p: Proposal):
         if p.status == "pending":
@@ -1403,12 +1448,61 @@ class Main(Screen):
                        [(f"Link {p.file.name} to {e.key}", True), ("Cancel", False)]),
                 lambda ok: ok and (self._do_link(e, p.file), self._drop_proposal(p)))
             return
-        if p.hit is None:
-            self.notify("no match: try /mr or /arxiv for this file", timeout=3)
+        if p.status in ("none", "error"):
+            self._no_match_options(p)
             return
         self.pending_file = p.file
         self._find_current = p
         self.add_flow(p.hit)
+
+    def _no_match_options(self, p: Proposal):
+        """Nothing convincing found: add the best guess anyway, search by hand, open or skip."""
+        from .lookup import file_hints, first_page, query
+        au, words = file_hints(p.file, first_page(p.file.path))
+        q_mr, q_ax = query(au, words, "mr"), query(au, words, "arxiv")
+        body = Text()
+        body.append(p.file.rel + "\n", style="bold")
+        body.append((p.note or "no convincing match") + "\n", style=MUTED)
+        choices: list[tuple[str, object]] = []
+        if p.hit is not None:
+            body.append(f"\nbest guess ({p.score:.0f}): ", style=MUTED)
+            body.append(f"{p.hit.title}\n", style="")
+            choices.append((f"Add the best guess: {_ellip(p.hit.title, 60)} ({p.score:.0f})", "guess"))
+        choices += [(f"Search MathSciNet:  {q_mr or '(edit the query)'}", "mr"),
+                    (f"Search arXiv:  {q_ax or '(edit the query)'}", "arxiv"),
+                    ("Open the PDF", "open"), ("Skip this document", "skip"), ("Cancel", None)]
+
+        def done(c):
+            if c == "guess":
+                self.pending_file = p.file
+                self._find_current = p
+                self.add_flow(p.hit)
+            elif c in ("mr", "arxiv"):
+                self._find_current = p
+                self._from_find = True
+                self.set_mode(c, q_mr if c == "mr" else q_ax)
+                self.pending_file = p.file
+                self.update_hints()
+                if (q_mr if c == "mr" else q_ax):
+                    self.online_search(c, q_mr if c == "mr" else q_ax)
+            elif c == "open":
+                open_external(self.core.cfg.viewer, p.file.path)
+            elif c == "skip":
+                self._drop_proposal(p)
+        self.app.push_screen(Choice("No convincing match", body, choices), done)
+
+    def _back_to_find(self, drop: Proposal | None = None):
+        """Return from an /mr or /arxiv search started in /find, at the same document."""
+        cur = self._find_current
+        self._from_find = False
+        self._find_current = None
+        self.set_mode("find")
+        if drop is not None:
+            self._drop_proposal(drop)
+        elif cur is not None:
+            idx = next((i for i, x in enumerate(self.items) if x is cur), None)
+            if idx is not None:
+                self.results.cursor = idx
 
     def accept_all_found(self, thr: float):
         todo = [p for p in self.proposals if p.status in ("add", "existing") and p.hit and p.score >= thr]
@@ -1510,14 +1604,12 @@ class Main(Screen):
             self.notify(str(ex), title="uniformize failed", severity="error", timeout=8)
             return
         done = {id(g) for g, _ in choices}
-        i = self.results.cursor or 0
         self.journal_groups = [g for g in self.journal_groups if id(g) not in done]
         self._cand_cache.clear()
         self.update_header()
         if self.mode != "journals":
             self.set_mode("journals", "")
-        self.refresh_list()
-        self.results.cursor = i
+        self.refresh_list(stay=True)
         what = choices[0][1] if len(choices) == 1 else f"{len(choices)} journals"
         self.notify(f"{n} entries → {what}", title="papers.bib", timeout=4)
 
@@ -2048,9 +2140,7 @@ class Main(Screen):
         if self.busy_msg:
             self.busy_msg = msg
         if self.mode == "publish" and not self.input.value.startswith("/"):
-            cur = self.results.cursor or 0
-            self.refresh_list()
-            self.results.cursor = cur
+            self.refresh_list(stay=True)
 
     def _publish_done(self):
         self.busy_msg = ""
@@ -2121,10 +2211,10 @@ class Main(Screen):
         self._dup_cache.clear()
         self._cand_cache.clear()
         self.update_header()
-        cur = self.results.cursor or 0
-        self.refresh_list(keep=done[0][1] if (done and self.mode == "library") else None)
-        if self.mode == "publish":
-            self.results.cursor = cur
+        if done and self.mode == "library":
+            self.refresh_list(keep=done[0][1])
+        else:
+            self.refresh_list(stay=True)
         msg = (f"{done[0][0]} → {done[0][1]}" if len(done) == 1 else f"replaced {len(done)} preprints")
         self.notify(msg + (f" · {len(errors)} failed: {errors[0]}" if errors else ""), title="papers.bib",
                     severity="warning" if errors else "information", timeout=6)
@@ -2201,9 +2291,7 @@ class Main(Screen):
         for c in done:
             c.local, c.status = c.latest, "current"
         if self.mode == "versions":
-            cur = self.results.cursor or 0
-            self.refresh_list()
-            self.results.cursor = cur
+            self.refresh_list(stay=True)
         msg = (f"{done[0].key}: replaced by arXiv v{done[0].latest}" if len(done) == 1
                else f"replaced {len(done)} PDFs by their latest arXiv version")
         self.notify(msg + (f" · {len(errors)} failed: {errors[0]}" if errors else ""), title="versions",
@@ -2273,9 +2361,7 @@ class Main(Screen):
         if msg and self.busy_msg:
             self.busy_msg = msg
         if self.mode == "eprints" and not self.input.value.startswith("/"):
-            cur = self.results.cursor or 0
-            self.refresh_list()
-            self.results.cursor = cur
+            self.refresh_list(stay=True)
 
     def _eprints_done(self):
         self.busy_msg = ""
@@ -2289,12 +2375,10 @@ class Main(Screen):
             self.notify(str(ex), title="could not add arXiv ids", severity="error", timeout=8)
             return
         keys = {p.key for p in props}
-        cur = self.results.cursor or 0
         self.eprint_props = [p for p in self.eprint_props if p.key not in keys]
         self._dup_cache.clear()
         self.update_header()
-        self.refresh_list()
-        self.results.cursor = cur
+        self.refresh_list(stay=True)
         self.notify(f"added {n} arXiv id{'s' if n != 1 else ''}", title="papers.bib", timeout=4)
 
     # duplicates ------------------------------------------------------------
@@ -2341,12 +2425,10 @@ class Main(Screen):
             except Exception as ex:  # noqa: BLE001
                 errors.append(f"{keep}: {ex}")
         done = {id(g) for g, _ in todo}
-        i = self.results.cursor or 0
         self.dup_groups = [g for g in self.dup_groups if id(g) not in done]
         self._cand_cache.clear()
         self.update_header()
-        self.refresh_list()
-        self.results.cursor = i
+        self.refresh_list(stay=True)
         msg = (self._merge_text(todo[0][0], todo[0][1]) if n == 1 and len(todo) == 1
                else f"merged {n} groups")
         self.notify(msg + (f" · {len(errors)} errors: {errors[0]}" if errors else ""), title="papers.bib",
@@ -2531,6 +2613,9 @@ class Main(Screen):
         self._cand_cache.clear()
         self._dup_cache.clear()
         self.update_header()
+        if self._find_current is not None and self._from_find:
+            self._back_to_find(drop=self._find_current)
+            return
         if self._find_current is not None and self.mode == "find":
             self._drop_proposal(self._find_current)
             self._find_current = None
@@ -2565,12 +2650,10 @@ class Main(Screen):
         except Exception as ex:  # noqa: BLE001
             self.notify(f"link failed: {ex}", severity="error")
             return
-        i = self.results.cursor or 0
         self.match_pairs = [q for q in self.match_pairs if q is not p and q[1].rel != d.rel and q[0].key != e.key]
         self.notify(f"{e.key} → {d.name}", title="linked", timeout=2)
         self.update_header()
-        self.refresh_list()
-        self.results.cursor = i
+        self.refresh_list(stay=True)
 
     def action_skip(self):
         x = self.selected()
@@ -2578,40 +2661,28 @@ class Main(Screen):
             self._drop_proposal(x)
             return
         if self.mode == "publish" and isinstance(x, pub.PublishProposal):
-            i = self.results.cursor or 0
             self.publish_props = [p for p in self.publish_props if p is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
             return
         if self.mode == "versions" and isinstance(x, vers.VersionCheck):
-            i = self.results.cursor or 0
             self.version_checks = [c for c in self.version_checks if c is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
             return
         if self.mode == "eprints" and isinstance(x, ep.EprintProposal):
-            i = self.results.cursor or 0
             self.eprint_props = [p for p in self.eprint_props if p is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
             return
         if self.mode == "dups" and isinstance(x, DupGroup):
-            i = self.results.cursor or 0
             self.dup_groups = [g for g in self.dup_groups if g is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
             return
         if self.mode == "journals" and isinstance(x, JGroup):
-            i = self.results.cursor or 0
             self.journal_groups = [g for g in self.journal_groups if g is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
             return
         if self.mode == "match" and isinstance(x, tuple):
-            i = self.results.cursor or 0
             self.match_pairs = [q for q in self.match_pairs if q is not x]
-            self.refresh_list()
-            self.results.cursor = i
+            self.refresh_list(stay=True)
 
     def accept_all(self, arg: str):
         try:
