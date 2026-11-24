@@ -378,7 +378,9 @@ class Main(Screen):
         yield Static(id="header")
         with Horizontal(id="main"):
             yield VList(self.render_item, id="results", empty="no matches")
-            with VerticalScroll(id="preview"):
+            preview = VerticalScroll(id="preview")
+            preview.can_focus = False          # the prompt keeps the keyboard; the wheel still scrolls
+            with preview:
                 yield Static(id="preview-body")
         yield Static(id="busy")
         yield Static(id="status")
@@ -603,6 +605,15 @@ class Main(Screen):
 
     def on_resize(self, ev):
         self.query_one("#preview").display = self.size.width >= 100
+
+    # keep the keyboard in the prompt: clicks elsewhere (e.g. when coming back from the browser),
+    # closed dialogs or the terminal regaining focus must not leave Enter / typing without a target
+    def on_descendant_focus(self, event):
+        if event.widget is not self.input:
+            self.call_after_refresh(self.input.focus)
+
+    def on_screen_resume(self, event):
+        self.input.focus()
 
     def render_item(self, x, width: int) -> Text:
         t = Text(no_wrap=True, overflow="ellipsis")
@@ -2740,6 +2751,11 @@ class BibApp(App):
         self.register_theme(THEME)
         self.theme = "bibrb"
         self.push_screen(Main(self.core))
+
+    def on_app_focus(self, event):
+        # back from the browser / another window: put the cursor into the prompt again
+        if isinstance(self.screen, Main):
+            self.screen.input.focus()
 
     async def action_quit(self):
         # ^q: route through the commit-before-quit check

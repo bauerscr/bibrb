@@ -54,3 +54,21 @@ def test_filter_sort_and_uniformize(tmp_path):
         await pilot.pause(0.2)
     core = run(tmp_path, script)
     assert {e.get("journal") for e in core.entries} == {"Commun. Math. Phys.", "J. Stat. Phys."}
+
+
+def test_focus_stays_in_prompt(tmp_path):
+    async def script(app, scr, pilot):
+        await pilot.click("#preview")                        # e.g. clicking back into the terminal
+        await pilot.pause(0.1)
+        assert app.focused is scr.input
+        scr.query_one("#results").focus()                    # whatever takes focus: back to the prompt
+        await pilot.pause(0.1)
+        assert app.focused is scr.input
+        scr.input.blur()
+        app.post_message(__import__("textual.events", fromlist=["AppFocus"]).AppFocus())
+        await pilot.pause(0.1)
+        assert app.focused is scr.input
+        await pilot.press(*"Title 2")
+        await pilot.pause(0.1)
+        assert scr.input.value == "Title 2" and scr.items[0].key == "K2"
+    run(tmp_path, script)
