@@ -268,3 +268,43 @@ def test_find_without_words_looks_nothing_up(tmp_path, monkeypatch):
             assert scr.mode == "find" and len(scr.items) == 4 and not scr.busy_msg
             assert all(p.status == "pending" for p in scr.proposals) and calls == []
     asyncio.run(main())
+
+
+def test_find_link_moves_to_next_document(tmp_path, monkeypatch):
+    (tmp_path / "papers").mkdir()
+    for i in range(6):
+        (tmp_path / "papers" / f"Author{i}--Title-number-{i}.pdf").write_bytes(b"%PDF")
+    (tmp_path / "papers.bib").write_text("".join(
+        f"@Article{{K{i},\n  author = {{Author{i}, A.}},\n  title = {{Title number {i}}},\n}}\n\n" for i in range(6)))
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+
+    def proposal_for(d):
+        i = int(d.name[6])
+        return L.Proposal(d, "add", Hit("mathscinet", f"MR{i}", f"Title number {i}", [f"Author{i}, A."], "2000",
+                                        mrnumber=str(i)), 100.0)
+    monkeypatch.setattr(Main, "_get_finder", lambda self: type("F", (), {
+        "lookup": lambda s, d, refresh=False: proposal_for(d), "cached": lambda s, d: None,
+        "save": lambda s: None})())
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            scr = app.screen
+            await pilot.press(*"/find papers", "enter")
+            for _ in range(50):
+                await pilot.pause(0.1)
+                if not scr.busy_msg:
+                    break
+            assert all(p.status == "existing" for p in scr.proposals)      # entries exist, no file
+            names = [p.file.name for p in scr.items]
+            scr.results.cursor = 2
+            await pilot.press("enter")                                    # link to the existing entry
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if type(app.screen).__name__ == "Choice":
+                    break
+            await pilot.press("1")
+            await pilot.pause(0.3)
+            assert names[2] not in [p.file.name for p in scr.items]       # linked → removed
+            assert scr.results.cursor == 2 and scr.selected().file.name == names[3]   # next one
+    asyncio.run(main())

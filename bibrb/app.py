@@ -1723,10 +1723,15 @@ class Main(Screen):
         return e.key if e else None
 
     def after_change(self, keep=None):
+        """Refresh after a change: select `keep` if given, otherwise stay where we are (if the
+        selected row went away, e.g. a linked document in /find, the next one is selected)."""
         self._cand_cache.clear()
         self._dup_cache.clear()
         self.update_header()
-        self.refresh_list(keep=keep)
+        if keep is None:
+            self.refresh_list(stay=True)
+        else:
+            self.refresh_list(keep=keep)
 
     # link a document to an entry ------------------------------------------
     def action_link(self):
