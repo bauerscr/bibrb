@@ -278,6 +278,16 @@ published version of a preprint in your library is flagged as a duplicate (and c
   stays byte-for-byte identical (tested on the real file), so JabRef formatting survives.
 * Writes are atomic, and the first write of each session saves `papers.bib.bak`.
 * If the file changed on disk (e.g. in JabRef), it is re-read before each change.
+* Before saving, the whole new file is checked: an incomplete entry (unbalanced braces), two entries
+  pasted into the editor, extra text, or a duplicate key are refused with a message; nothing is written.
+* One change at a time: background jobs (downloads, git pull) and your actions never write at once.
+  If a job is writing (e.g. a long `git pull`), an action says "busy, try again" instead of freezing.
+* If an entry changed on disk while you edited it (or its groups), bibrb asks instead of overwriting.
+* Files go to the desktop trash, never deleted, and only once the new state is saved; a PDF that another
+  entry still links to is never trashed. A failed link puts a moved file back.
+* git: an unfinished rebase of yours is left alone (bibrb does not pull then); only rebases bibrb
+  started itself are cancelled after a failed pull or push.
+* Settings of the wrong type (e.g. `folders = "papers"`) are reported instead of silently misread.
 
 ## Development
 ```sh

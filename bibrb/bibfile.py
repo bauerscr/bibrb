@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 
 from . import latex
@@ -30,6 +31,7 @@ class Field:
     value: str         # raw value without outer delimiters
     vstart: int        # span of the full value (incl. delimiters) relative to entry start
     vend: int
+    nstart: int = -1   # start of the field name, relative to entry start
 
 
 @dataclass
@@ -225,9 +227,51 @@ def parse_entry(raw: str, offset: int = 0) -> Entry:
         name = fm.group(1)
         vstart = _skip_ws(raw, fm.end())
         value, vend = _parse_value(raw, vstart)
-        fields[name.lower()] = Field(name, value, vstart, vend)
+        fields[name.lower()] = Field(name, value, vstart, vend, fm.start())
         i = vend
     return Entry(type=etype, key=key, raw=raw, start=offset, end=offset + len(raw), fields=fields)
+
+
+def validate_entry(raw: str) -> Entry:
+    """Parse `raw`, which must be exactly one complete @type{…} block (balanced braces, nothing
+    else around it).  Raises BibParseError with a readable message otherwise."""
+    text = raw.strip()
+    if not text.startswith("@"):
+        raise BibParseError("the entry must start with @type{key, …")
+    try:
+        blocks = list(_scan(text))
+    except (BibParseError, ValueError):
+        raise BibParseError("the entry is not complete: unbalanced { } braces") from None
+    if not blocks:
+        raise BibParseError("no @type{key, …} entry found")
+    if len(blocks) > 1:
+        raise BibParseError("this is more than one entry; edit or add entries one at a time")
+    _, start, end = blocks[0]
+    if start != 0 or text[end:].strip():
+        raise BibParseError(f"unexpected text after the entry: {text[end:].strip()[:40]!r}")
+    if blocks[0][0].lower() in NON_ENTRY_TYPES:
+        raise BibParseError(f"@{blocks[0][0]} is not a bibliography entry")
+    return parse_entry(text)
+
+
+def parse_text(text: str) -> tuple[list[Entry], list[str]]:
+    """All entries of a bib file text, and the problems found."""
+    entries, errors = [], []
+    last = 0
+    try:
+        for etype, start, end in _scan(text):
+            if start < last:
+                continue
+            last = end
+            if etype.lower() in NON_ENTRY_TYPES:
+                continue
+            try:
+                entries.append(parse_entry(text[start:end], start))
+            except BibParseError as e:
+                errors.append(str(e))
+    except (BibParseError, ValueError) as e:
+        errors.append(f"scan stopped: {e}")
+    return entries, errors
 
 
 def _scan(text: str):
@@ -247,12 +291,13 @@ def _scan(text: str):
 
 class BibFile:
     def __init__(self, path: str):
-        self.path = os.path.expanduser(path)
+        # through a symlink to the real file: replacing the link would leave the target stale
+        self.path = os.path.realpath(os.path.expanduser(path))
         self.entries: list[Entry] = []
         self.by_key: dict[str, Entry] = {}
         self.errors: list[str] = []
         self.text = ""
-        self.mtime = 0.0
+        self.stamp: tuple = ()
         self._backed_up = False
         self.load()
 
@@ -260,35 +305,21 @@ class BibFile:
     def load(self):
         with open(self.path, encoding="utf-8", errors="surrogateescape", newline="") as f:
             self.text = f.read()
-        self.mtime = os.stat(self.path).st_mtime
-        self._index()
+        self.stamp = self._stamp()
+        self._set(*parse_text(self.text))
 
-    def _index(self):
-        entries, errors = [], []
-        last = 0
-        for etype, start, end in self._safe_scan(errors):
-            if start < last:
-                continue
-            last = end
-            if etype.lower() in NON_ENTRY_TYPES:
-                continue
-            try:
-                entries.append(parse_entry(self.text[start:end], start))
-            except BibParseError as e:
-                errors.append(str(e))
+    def _set(self, entries: list[Entry], errors: list[str]):
         self.entries = entries
         self.by_key = {e.key: e for e in entries}
         self.errors = errors
 
-    def _safe_scan(self, errors):
-        try:
-            yield from _scan(self.text)
-        except (BibParseError, ValueError) as e:
-            errors.append(f"scan stopped: {e}")
+    def _stamp(self) -> tuple:
+        st = os.stat(self.path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def changed_on_disk(self) -> bool:
         try:
-            return os.stat(self.path).st_mtime != self.mtime
+            return self._stamp() != self.stamp
         except FileNotFoundError:
             return True
 
@@ -298,7 +329,24 @@ class BibFile:
             return True
         return False
 
-    def _write(self, text: str):
+    def _write(self, text: str, keys: Counter | None = None):
+        """Write `text` atomically -- but only if it still parses as well as the current text and
+        (if given) contains exactly the expected keys, so a broken edit can never hide entries."""
+        entries, errors = parse_text(text)
+        if len(errors) > len(self.errors):
+            raise BibParseError("not saved, the file would no longer be readable: " + errors[-1])
+        got = Counter(e.key for e in entries)
+        had = {k for k, c in self._keys().items() if c > 1}
+        dups = sorted(k for k, c in got.items() if c > 1 and k not in had)
+        if dups:
+            raise BibParseError(f"not saved, duplicate key: {', '.join(dups)}")
+        if keys is not None:
+            if got != keys:
+                extra = sorted((got - keys).elements())
+                missing = sorted((keys - got).elements())
+                raise BibParseError("not saved, unexpected change of keys"
+                                    + (f": duplicate/new {', '.join(extra)}" if extra else "")
+                                    + (f"; missing {', '.join(missing)}" if missing else ""))
         if not self._backed_up:
             shutil.copy2(self.path, self.path + ".bak")
             self._backed_up = True
@@ -307,6 +355,8 @@ class BibFile:
         try:
             with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
                 f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
             shutil.copymode(self.path, tmp)
             os.replace(tmp, self.path)
         except BaseException:
@@ -314,8 +364,11 @@ class BibFile:
                 os.unlink(tmp)
             raise
         self.text = text
-        self.mtime = os.stat(self.path).st_mtime
-        self._index()
+        self.stamp = self._stamp()
+        self._set(entries, errors)
+
+    def _keys(self) -> Counter:
+        return Counter(e.key for e in self.entries)
 
     # ------------------------------------------------------------ mutation
     def replace_entry(self, key: str, new_raw: str | None):
@@ -324,6 +377,8 @@ class BibFile:
         e = self.by_key.get(key)
         if e is None:
             raise KeyError(key)
+        keys = self._keys()
+        keys[key] -= 1
         if new_raw is None:
             end = e.end
             # swallow following blank lines so no hole is left
@@ -331,18 +386,21 @@ class BibFile:
                 end += 1
             text = self.text[:e.start] + self.text[end:]
         else:
-            parse_entry(new_raw)  # validate
+            new = validate_entry(new_raw)
+            keys[new.key] += 1
             text = self.text[:e.start] + new_raw.strip() + self.text[e.end:]
-        self._write(text)
+        self._write(text, +keys)
 
     def replace_many(self, new_raws: dict[str, str | None]):
         """Replace (or with None: delete) several entries in one atomic write: {key: new raw text}."""
         self.reload_if_changed()
+        keys = self._keys()
         for k, raw in new_raws.items():
             if k not in self.by_key:
                 raise KeyError(k)
+            keys[k] -= 1
             if raw is not None:
-                parse_entry(raw)  # validate
+                keys[validate_entry(raw).key] += 1
         out, pos = [], 0
         for e in sorted((self.by_key[k] for k in new_raws), key=lambda e: e.start):
             out.append(self.text[pos:e.start])
@@ -355,12 +413,12 @@ class BibFile:
             out.append(new_raws[e.key].strip())
             pos = e.end
         out.append(self.text[pos:])
-        self._write("".join(out))
+        self._write("".join(out), +keys)
 
     def append_entry(self, raw: str) -> str:
         """Append a new entry (before a trailing JabRef @Comment if present). Returns key."""
         self.reload_if_changed()
-        e = parse_entry(raw.strip())
+        e = validate_entry(raw)
         if e.key in self.by_key:
             raise KeyError(f"key {e.key} already exists")
         pos = len(self.text)
@@ -371,7 +429,9 @@ class BibFile:
         else:
             sep = "" if self.text.endswith("\n\n") else ("\n" if self.text.endswith("\n") else "\n\n")
             text = self.text + sep + raw.strip() + "\n"
-        self._write(text)
+        keys = self._keys()
+        keys[e.key] += 1
+        self._write(text, keys)
         return e.key
 
     def set_field(self, key: str, name: str, value: str | None):
@@ -386,8 +446,19 @@ def set_field_raw(e: Entry, name: str, value: str | None) -> str:
     f = e.fields.get(name.lower())
     if f is not None:
         if value is None:
+            ns = f.nstart if f.nstart >= 0 else f.vstart
+            ls = raw.rfind("\n", 0, ns) + 1
+            if raw[ls:ns].strip():
+                # other text before it on the same line ("author = {A}, file = {x},"): cut only
+                # this field (and its comma), keep its neighbours
+                cs = ns
+                while cs > 0 and raw[cs - 1] in " \t":
+                    cs -= 1
+                ce = f.vend
+                if ce < len(raw) and raw[ce] == ",":
+                    ce += 1
+                return raw[:cs] + raw[ce:]
             # remove the whole line "  name = {value},"
-            ls = raw.rfind("\n", 0, f.vstart) + 1
             le = f.vend
             if le < len(raw) and raw[le] == ",":
                 le += 1

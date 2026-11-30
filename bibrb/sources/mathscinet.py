@@ -21,7 +21,7 @@ from requests.adapters import HTTPAdapter
 
 from .. import latex
 from ..bibfile import normalize_entry, parse_entry
-from . import Hit, USER_AGENT
+from . import MATHSCINET_RATE, Hit, USER_AGENT
 
 BASE = "https://mathscinet.ams.org"
 SEARCH = BASE + "/mathscinet/api/publications/search"
@@ -53,6 +53,7 @@ class MathSciNet:
 
     # ---------------------------------------------------------------- api
     def search(self, q: str, limit: int = 100) -> list[Hit]:
+        MATHSCINET_RATE.wait()
         q = q.strip()
         toks = q.replace(",", " ").split()
         if toks and all(MR_ID.match(t) for t in toks):
@@ -91,6 +92,8 @@ class MathSciNet:
         try:
             r = self.s.get(SEARCH, params={"query": q, "currentPage": 1, "pageSize": limit},
                            timeout=self.timeout, allow_redirects=False)
+        except (requests.ConnectionError, requests.Timeout):
+            raise                                    # offline: say so, don't pretend "no access"
         except requests.RequestException:
             return None
         if r.status_code != 200 or "json" not in r.headers.get("content-type", ""):

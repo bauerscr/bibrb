@@ -171,3 +171,15 @@ def test_pull_on_start(setup, tmp_path):
             assert "NEW" in [e.key for e in app.screen.items]
     asyncio.run(main())
     assert core.git_behind() == 0
+
+
+def test_users_rebase_in_progress_is_left_alone(setup, tmp_path):
+    cfg, repo, remote = setup
+    core = Core(cfg)
+    # simulate an interactive rebase the user has paused
+    rm = repo / ".git" / "rebase-merge"
+    rm.mkdir()
+    (rm / "marker").write_text("user's rebase")
+    ok, out = core.pull()
+    assert not ok and "rebase is in progress" in out
+    assert rm.exists() and (rm / "marker").read_text() == "user's rebase"

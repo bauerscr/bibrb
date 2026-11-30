@@ -86,9 +86,12 @@ class GitRepo:
             return GitResult(False, "no upstream branch configured (run once: git push -u origin <branch>)")
         if not any(s in msg for s in ("non-fast-forward", "fetch first", "rejected")):
             return GitResult(False, msg)
+        if self.rebase_in_progress():
+            return GitResult(False, f"a rebase is in progress in {self.top}: finish or abort it first, then push")
         r = self.git("pull", "--rebase", "--autostash", timeout=120)
         if r.returncode != 0:
-            self.git("rebase", "--abort")
+            if self.rebase_in_progress():          # only the rebase this pull started
+                self.git("rebase", "--abort")
             return GitResult(False, "remote has changes that conflict with yours; nothing was lost, "
                                     "resolve with `git pull --rebase` in " + self.top + "\n"
                                     + (r.stderr or r.stdout).strip()[-400:])
@@ -105,11 +108,25 @@ class GitRepo:
         return int(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip().isdigit() else None
 
     def pull(self) -> GitResult:
+        if self.rebase_in_progress():
+            return GitResult(False, f"a rebase is in progress in {self.top}: finish or abort it first")
         p = self.git("pull", "--rebase", "--autostash", timeout=120)
         if p.returncode != 0:
-            self.git("rebase", "--abort")
+            if self.rebase_in_progress():          # only the rebase this pull started
+                self.git("rebase", "--abort")
             return GitResult(False, (p.stderr or p.stdout).strip()[-400:])
         return GitResult(True, self._last_line(p, "pulled"))
+
+    def rebase_in_progress(self) -> bool:
+        for name in ("rebase-merge", "rebase-apply"):
+            p = self.git("rev-parse", "--git-path", name, timeout=15)
+            path = p.stdout.strip()
+            if p.returncode == 0 and path:
+                if not os.path.isabs(path):
+                    path = os.path.join(self.top, path)
+                if os.path.exists(path):
+                    return True
+        return False
 
     @staticmethod
     def _last_line(p, default: str) -> str:

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 
 import requests
 from rapidfuzz import fuzz, process
 
 from . import latex
-from .bibfile import BibFile, Entry, parse_entry, set_field_raw
+from .bibfile import BibFile, Entry, parse_entry, set_field_raw, validate_entry
 from . import duplicates, export, fetchpdf, gitsync, index, journals, versions
 from .config import Config
 from .filters import Filter, author_counts, group_counts, groups_of, journal_counts, sort_entries
@@ -22,9 +25,36 @@ from .sources.mathscinet import MathSciNet
 CARRY_OVER = ("file", "groups", "keywords", "comment", "owner", "timestamp")
 
 
+class BusyError(RuntimeError):
+    """Another change (e.g. a git pull or a download) is being written right now."""
+
+
+class ConflictError(RuntimeError):
+    """The entry changed on disk while it was being edited."""
+
+
+def _writer(fn):
+    """Serialise all changes to the library: one writer at a time.  Background threads wait for
+    their turn; the UI thread waits at most half a second and then gets BusyError instead of
+    freezing (e.g. during a long git pull)."""
+    @functools.wraps(fn)
+    def wrap(self, *args, **kwargs):
+        ui = threading.current_thread() is threading.main_thread()
+        if not self.lock.acquire(timeout=0.5 if ui else -1):
+            raise BusyError("papers.bib is being updated in the background (git pull, download, …): "
+                            "try again in a moment")
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self.lock.release()
+    return wrap
+
+
 class Core:
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.lock = threading.RLock()
+        self.last_kept: list[str] = []      # files not trashed because another entry links them
         self.bib = BibFile(cfg.bibpath)
         self.lib = Library(cfg.root, cfg.folders, cfg.inbox)
         self.lib.scan()
@@ -34,28 +64,33 @@ class Core:
         self.refresh()
 
     # ------------------------------------------------------------- state
+    @_writer
     def refresh(self, rescan: bool = False):
         if rescan:
             self.lib.scan()
             self.bib.reload_if_changed()
-        self.status: dict[str, str] = {}
-        self.linked: set[str] = set()
-        for e in self.bib.entries:
+        entries = self.bib.entries
+        status: dict[str, str] = {}
+        linked: set[str] = set()
+        for e in entries:
             if not e.files:
-                self.status[e.key] = "none"
+                status[e.key] = "none"
                 continue
             ok = False
             for f in e.files:
                 rel = self.lib.relpath(f)
-                self.linked.add(rel)
+                linked.add(rel)
                 ok = ok or os.path.exists(self.lib.abspath(f))
-            self.status[e.key] = "ok" if ok else "missing"
-        self._titles = [latex.normalize(e.title) for e in self.bib.entries]
-        self.journals = journal_counts(self.bib.entries)
-        self.authors = author_counts(self.bib.entries)
-        self.groups = group_counts(self.bib.entries)
-        self._order = {e.key: i for i, e in enumerate(self.bib.entries)}
+            status[e.key] = "ok" if ok else "missing"
+        # built completely first, then swapped in: readers never see half-filled tables
+        self.status, self.linked = status, linked
+        self._titles = [latex.normalize(e.title) for e in entries]
+        self.journals = journal_counts(entries)
+        self.authors = author_counts(entries)
+        self.groups = group_counts(entries)
+        self._order = {e.key: i for i, e in enumerate(entries)}
 
+    @_writer
     def reload_if_changed(self) -> bool:
         if self.bib.reload_if_changed():
             self.refresh()
@@ -169,47 +204,56 @@ class Core:
         name = latex.pdf_basename(e.last_names, e.title) or e.key
         return self._unique(os.path.join(self.cfg.root, self.cfg.papers_dir, name + ext))
 
+    @_writer
     def link(self, key: str, d: DocFile) -> str:
-        """Set the file field of entry `key` to document `d`. Returns the stored relative path."""
+        """Set the file field of entry `key` to document `d`. Returns the stored relative path.
+        A loose file (library root) is moved to papers/ first, and moved back if the bib update fails."""
+        self.reload_if_changed()
         e = self.bib.by_key[key]
-        rel = d.rel
+        rel, moved = d.rel, None
         if d.folder == "" and self.cfg.inbox_move:
             ext = os.path.splitext(d.path)[1] or ".pdf"
             dest = self.canonical_path(e, ext)
             shutil.move(d.path, dest)
+            moved = (dest, d.path)
             rel = os.path.relpath(dest, self.cfg.root)
-            self.lib.scan()
         ftype = os.path.splitext(rel)[1].lstrip(".").upper() or "PDF"
-        self.bib.set_field(key, "file", f":{rel}:{ftype}")
+        try:
+            self.bib.set_field(key, "file", f":{rel}:{ftype}")
+        except BaseException:
+            if moved:
+                shutil.move(*moved)                 # put the file back where it was
+            raise
+        if moved:
+            self.lib.scan()
         self.refresh()
         self.log.append(("link", key))
         return rel
 
+    @_writer
     def unlink(self, key: str):
         self.bib.set_field(key, "file", None)
         self.refresh()
         self.log.append(("unlink", key))
 
+    @_writer
     def delete(self, key: str, trash_files: bool = False) -> list[str]:
-        """Delete an entry; optionally move its document(s) to the trash. Returns trashed paths."""
-        e = self.bib.by_key[key]
-        trashed = []
-        if trash_files:
-            for f in e.files:
-                p = self.lib.abspath(f)
-                if os.path.exists(p):
-                    r = subprocess.run(["gio", "trash", p], stdin=subprocess.DEVNULL,
-                                       capture_output=True, text=True)
-                    if r.returncode != 0:
-                        raise OSError(f"could not move {f} to the trash: {r.stderr.strip()}")
-                    trashed.append(f)
+        """Delete an entry; optionally move its document(s) to the trash -- after the entry is
+        gone, and never a file another entry still links to (see last_kept). Returns trashed paths."""
+        self.reload_if_changed()
+        files = list(self.bib.by_key[key].files)
         self.bib.replace_entry(key, None)
+        trashed: list[str] = []
+        self.last_kept = []
+        if trash_files:
+            trashed, self.last_kept = self._trash_files(files, key)
         if trashed:
             self.lib.scan()
         self.refresh()
         self.log.append(("delete", key))
         return trashed
 
+    @_writer
     def add_eprints(self, found: dict[str, tuple[str, str]]) -> int:
         """Set eprint / archiveprefix (/ primaryclass) for {key: (arxiv id, primary class)}; one write."""
         self.reload_if_changed()
@@ -242,11 +286,26 @@ class Core:
 
     def update_arxiv_pdf(self, key: str, aid: str, version: int, path: str) -> str:
         """Replace the linked arXiv PDF by `version` (old file to the trash). Returns the path."""
-        data = versions.download_version(aid, version)
-        versions.replace_file(path, data)
-        self.log.append(("update PDF of", f"{key} (arXiv v{version})"))
+        data = versions.download_version(aid, version)          # network: outside the lock
+        with self._locked():
+            versions.replace_file(path, data)
+            self.log.append(("update PDF of", f"{key} (arXiv v{version})"))
         return path
 
+    def _locked(self):
+        core = self
+
+        class _L:
+            def __enter__(self):
+                ui = threading.current_thread() is threading.main_thread()
+                if not core.lock.acquire(timeout=0.5 if ui else -1):
+                    raise BusyError("papers.bib is being updated in the background: try again in a moment")
+
+            def __exit__(self, *exc):
+                core.lock.release()
+        return _L()
+
+    @_writer
     def publish(self, key: str, hit: Hit) -> str:
         """Replace the arXiv preprint `key` by its published version `hit` (MR key).  File, groups,
         keywords, DOI/URL carry over and the arXiv id is kept as eprint.  If the published entry
@@ -262,17 +321,21 @@ class Core:
         self.log.append(("publish", f"{key} → {hit.key}"))
         return parse_entry(new).key
 
+    @_writer
     def trash_file(self, d: DocFile):
         """Move a document to the trash (gio) and rescan."""
-        r = subprocess.run(["gio", "trash", d.path], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise OSError(r.stderr.strip() or f"gio trash failed for {d.rel}")
+        _gio_trash(d.path)
         self.lib.scan()
         self.refresh()
 
-    def set_groups(self, key: str, groups: list[str]):
-        """Set the entry's groups (JabRef style "A, B"); an empty list removes the field."""
+    @_writer
+    def set_groups(self, key: str, groups: list[str], expected: list[str] | None = None):
+        """Set the entry's groups (JabRef style "A, B"); an empty list removes the field.
+        `expected`: the groups the caller saw; if they changed on disk meanwhile -> ConflictError."""
+        self.reload_if_changed()
         e = self.bib.by_key[key]
+        if expected is not None and groups_of(e) != expected:
+            raise ConflictError(f"the groups of {key} changed meanwhile (now: {', '.join(groups_of(e)) or 'none'})")
         clean = list(dict.fromkeys(g.strip() for g in groups if g.strip()))
         if clean == groups_of(e):
             return
@@ -283,6 +346,7 @@ class Core:
     def duplicate_groups(self):
         return duplicates.find_groups(self.bib.entries, self.status)
 
+    @_writer
     def merge(self, keep: str, others: list[str]) -> str:
         """Keep one entry (completed with file / groups / arXiv info of the others), delete the others."""
         self.reload_if_changed()
@@ -297,8 +361,17 @@ class Core:
         self.log.append(("merge", f"{', '.join(others)} → {keep}"))
         return keep
 
-    def replace_raw(self, key: str, raw: str) -> str:
-        new = parse_entry(raw.strip())
+    @_writer
+    def replace_raw(self, key: str, raw: str, original: str | None = None) -> str:
+        """Replace an entry by edited text.  `original`: the text the edit started from; if the
+        entry changed on disk meanwhile (JabRef, git pull) -> ConflictError instead of overwriting."""
+        self.reload_if_changed()
+        cur = self.bib.by_key.get(key)
+        if cur is None:
+            raise ConflictError(f"{key} was deleted or renamed meanwhile")
+        if original is not None and cur.raw.strip() != original.strip():
+            raise ConflictError(f"{key} was changed on disk while you were editing it")
+        new = validate_entry(raw)
         if new.key != key and new.key in self.bib.by_key:
             raise KeyError(f"key {new.key} already exists")
         self.bib.replace_entry(key, raw)
@@ -310,7 +383,16 @@ class Core:
     def add(self, hit: Hit, download: bool = False, link_file: DocFile | None = None,
             replace_key: str | None = None) -> str:
         """Add an online hit to the bib file.  Optionally replace an existing entry
-        (carrying over file / groups / keywords and arXiv info)."""
+        (carrying over file / groups / keywords and arXiv info).  Downloads run outside the lock."""
+        key = self._add_entry(hit, replace_key)
+        if link_file is not None:
+            self.link(key, link_file)
+        elif download and hit.pdf_url and self.status.get(key) != "ok":
+            self.download(key, hit.pdf_url)
+        return key
+
+    @_writer
+    def _add_entry(self, hit: Hit, replace_key: str | None) -> str:
         self.reload_if_changed()
         raw = hit.bibtex
         if replace_key:
@@ -332,10 +414,6 @@ class Core:
             key = self.bib.append_entry(raw)
             self.log.append(("add", key))
         self.refresh()
-        if link_file is not None:
-            self.link(key, link_file)
-        elif download and hit.pdf_url and self.status.get(key) != "ok":
-            self.download(key, hit.pdf_url)
         return key
 
     def entry_doi(self, e: Entry) -> str:
@@ -345,34 +423,56 @@ class Core:
             d = m.group(1) if m else ""
         return fetchpdf.clean_doi(d) if d else ""
 
-    def _trash_entry_files(self, e: Entry) -> list[str]:
-        """Move the entry's existing document(s) to the trash (gio). Returns the trashed paths."""
-        trashed = []
-        for f in e.files:
-            p = self.lib.abspath(f)
-            if os.path.exists(p):
-                r = subprocess.run(["gio", "trash", p], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-                if r.returncode != 0:
-                    raise OSError(f"could not move {f} to the trash: {r.stderr.strip()}")
-                trashed.append(f)
-        return trashed
+    def _linked_elsewhere(self, rel: str, owner: str) -> list[str]:
+        """Keys of other entries that link the document `rel`."""
+        return [e.key for e in self.bib.entries if e.key != owner
+                and any(self.lib.relpath(f) == rel for f in e.files)]
 
+    def _trash_files(self, files: list[str], owner: str) -> tuple[list[str], list[str]]:
+        """Trash the given documents of entry `owner`, except those another entry still links.
+        Returns (trashed, kept)."""
+        trashed, kept = [], []
+        for f in files:
+            p = self.lib.abspath(f)
+            if not os.path.exists(p):
+                continue
+            others = self._linked_elsewhere(self.lib.relpath(f), owner)
+            if others:
+                kept.append(f"{f} (also linked by {', '.join(others)})")
+                continue
+            _gio_trash(p)
+            trashed.append(f)
+        return trashed, kept
+
+    @_writer
     def _store_pdf(self, key: str, data: bytes | None = None, src: str | None = None,
                    replace: bool = False) -> str:
         """Save PDF bytes (or move the file `src`) to papers/<canonical name> and link it.
-        With `replace`, the entry's current document goes to the trash first (only now that the
-        new one is there), so the new file can take the canonical name."""
+        The new file is stored first; only then (with `replace`) does the entry's current document
+        go to the trash, so the new file can take the canonical name.  Shared files are kept."""
+        self.reload_if_changed()
         e = self.bib.by_key[key]
-        if replace:
-            self._trash_entry_files(e)
-        dest = self.canonical_path(e, ".pdf")
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        folder = os.path.join(self.cfg.root, self.cfg.papers_dir)
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".bibrb-", suffix=".part", dir=folder)
+        os.close(fd)
         if src is not None:
-            shutil.move(src, dest)
+            shutil.move(src, tmp)
         else:
-            with open(dest + ".part", "wb") as f:
+            with open(tmp, "wb") as f:
                 f.write(data)
-            os.replace(dest + ".part", dest)
+        try:
+            self.last_kept = []
+            if replace:
+                _, self.last_kept = self._trash_files(list(e.files), key)
+            dest = self.canonical_path(e, ".pdf")
+            os.replace(tmp, dest)
+        except BaseException:
+            if src is not None and os.path.exists(tmp):
+                shutil.move(tmp, src)              # give the browser download back
+            elif os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
         self.lib.scan()
         rel = os.path.relpath(dest, self.cfg.root)
         self.bib.set_field(key, "file", f":{rel}:PDF")
@@ -449,28 +549,17 @@ class Core:
         return self._store_pdf(key, src=path, replace=replace)
 
     def download(self, key: str, url: str) -> str:
-        e = self.bib.by_key[key]
-        dest = self.canonical_path(e, ".pdf")
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        r = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT})
+        r = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT})   # outside the lock
         r.raise_for_status()
         if not r.content.startswith(b"%PDF"):
             raise ValueError("download is not a PDF")
-        tmp = dest + ".part"
-        with open(tmp, "wb") as f:
-            f.write(r.content)
-        os.replace(tmp, dest)
-        self.lib.scan()
-        rel = os.path.relpath(dest, self.cfg.root)
-        self.bib.set_field(key, "file", f":{rel}:PDF")
-        self.refresh()
-        self.log.append(("link", key))
-        return rel
+        return self._store_pdf(key, r.content)
 
     # --------------------------------------------------------- journals
     def journal_groups(self):
         return journals.find_groups(self.bib.entries, self.cfg.journal_names)
 
+    @_writer
     def uniformize(self, choices: list[tuple["journals.Group", str]]) -> int:
         """Rename journal variants: [(group, target name)].  One atomic write.  Returns #entries changed.
         A spelled-out journal name being replaced is kept in `fjournal` if the entry has none."""
@@ -508,6 +597,7 @@ class Core:
     def git_behind(self) -> int | None:
         return self.repo.behind() if self.repo else None
 
+    @_writer
     def pull(self) -> tuple[bool, str]:
         """Pull remote changes (only when bibrb's files have no uncommitted changes), then reload."""
         if not self.repo:
@@ -520,6 +610,7 @@ class Core:
         self.refresh(rescan=True)
         return True, r.message
 
+    @_writer
     def commit(self, message: str | None = None, push: bool = False) -> tuple[bool, str]:
         if not self.repo:
             return False, f"{self.bib.path} is not in a git repository"
@@ -551,6 +642,12 @@ class Core:
     def export(self) -> tuple[int, str]:
         """Write the cleaned bibliography (config export_*), then run `export_run` if set.
         Returns (exit code, message)."""
+        msg = self._export_files()
+        return self._export_run(msg)
+
+    @_writer
+    def _export_files(self) -> str:
+        """all.bib and the index, from one consistent state of papers.bib."""
         self.reload_if_changed()
         c = self.cfg
         path = c.export_path
@@ -573,6 +670,11 @@ class Core:
         if c.index_path:
             n = index.write(self, c.index_path)
             msg += f"\n{os.path.relpath(c.index_path, c.root)}: {n} entries (for the iPad app)"
+        return msg
+
+    def _export_run(self, msg: str) -> tuple[int, str]:
+        c = self.cfg
+        path = c.export_path
         if not c.export_run:
             return 0, msg
         env = {**os.environ, "BIBRB_EXPORT_FILE": path, "BIBRB_BIB_FILE": self.bib.path}
@@ -617,3 +719,11 @@ class Core:
             words = re.findall(r"[A-Za-z]{3,}", m.group(2))[:5]
             return " ".join([f"au:{m.group(1)}"] + [f"ti:{w}" for w in words])
         return " ".join(re.findall(r"[A-Za-z]{3,}", base)[:6])
+
+
+def _gio_trash(path: str):
+    """Move a file to the desktop trash (recoverable); raises OSError if that fails."""
+    r = subprocess.run(["gio", "trash", path], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise OSError(f"could not move {os.path.basename(path)} to the trash: "
+                      f"{r.stderr.strip() or 'gio trash failed'}")

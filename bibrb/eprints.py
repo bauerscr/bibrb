@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from . import latex
 from .bibfile import Entry
 from .lookup import RateLimit, _sig_words, query, same_paper
-from .sources import Hit
+from .sources import Hit, friendly_error
 from .sources.mathscinet import SEARCH
 
 ARXIV_START = 1991
@@ -108,7 +108,7 @@ def search_one(e: Entry, search, rate: RateLimit) -> EprintProposal:
     try:
         h = arxiv_match(e, search)
     except Exception as ex:  # noqa: BLE001
-        return EprintProposal(e.key, "error", note=str(ex)[:150])
+        return EprintProposal(e.key, "error", note=friendly_error(ex, "arXiv")[:150])
     if h is None:
         return EprintProposal(e.key, "none", note="no matching arXiv paper")
     return EprintProposal(e.key, "found", h.arxiv, "arXiv search", h.title, h.extra.get("primaryclass", ""))

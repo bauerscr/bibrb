@@ -103,3 +103,42 @@ def test_real_file_roundtrip(tmp_path):
         assert b.by_key[k].get("zzztest") == "1"
         b.set_field(k, "zzztest", None)
     assert p.read_bytes() == orig
+
+
+def test_broken_replacements_are_refused(bib):
+    from bibrb.bibfile import BibParseError
+    before = bib.text
+    for bad in ["@Article{MR1,\n  title = {A {broken title},\n}",            # unbalanced brace
+                "@Article{MR1,\n  title = {T},\n}\n@Article{X,\n  title = {U},\n}",   # two entries
+                "@Article{MR1,\n  title = {T},\n} trailing garbage",
+                "title = {no entry}"]:
+        with pytest.raises(BibParseError):
+            bib.replace_entry("MR1", bad)
+        assert bib.text == before and len(bib.entries) == 3
+    with pytest.raises(BibParseError, match="duplicate"):
+        bib.replace_entry("MR1", "@Article{AKM,\n  title = {T},\n}")        # key of another entry
+    with pytest.raises(BibParseError):
+        bib.append_entry("@Misc{N,\n  title = {T\n}")
+    assert bib.text == before
+
+
+def test_remove_field_sharing_a_line(tmp_path):
+    p = tmp_path / "t.bib"
+    p.write_text("@Article{k, title = {T},\n  author = {A. Author}, file = {:papers/x.pdf:PDF},\n  year = {2020},\n}\n")
+    b = BibFile(str(p))
+    b.set_field("k", "file", None)
+    e = b.by_key["k"]
+    assert e.get("author") == "A. Author" and e.get("year") == "2020" and "file" not in e.fields
+    b.set_field("k", "title", None)                       # shares the "@Article{k," line
+    e = b.by_key["k"]
+    assert e.raw.startswith("@Article{k,") and "title" not in e.fields and e.get("author") == "A. Author"
+
+
+def test_symlinked_bib_file_stays_a_link(tmp_path):
+    real = tmp_path / "real.bib"
+    real.write_text(SAMPLE)
+    link = tmp_path / "papers.bib"
+    link.symlink_to(real)
+    b = BibFile(str(link))
+    b.set_field("MR1", "year", "1984")
+    assert link.is_symlink() and "1984" in real.read_text()

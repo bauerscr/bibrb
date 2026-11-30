@@ -48,3 +48,23 @@ def test_ipv4_adapter_skips_ipv6(monkeypatch):
 
 def test_lookup_query():
     assert parse_lookup_query("au:Bauerschmidt ti:Kawasaki y:2025") == {"au": "Bauerschmidt", "ti": "Kawasaki", "year": "2025"}
+
+
+def test_offline_errors_are_readable(monkeypatch):
+    import requests
+    from bibrb.sources import friendly_error
+
+    def offline(*a, **k):
+        raise requests.exceptions.ConnectionError("HTTPSConnectionPool(host=...): Max retries exceeded")
+    m = MathSciNet()
+    monkeypatch.setattr(m.s, "get", offline)
+    try:
+        m.search("au:Bauerschmidt ti:Kawasaki")
+        assert False, "should raise"
+    except requests.exceptions.ConnectionError as ex:          # no silent fall-back to MR Lookup
+        assert friendly_error(ex, "MathSciNet") == "cannot reach MathSciNet: no internet connection?"
+    r = requests.Response()
+    r.status_code = 429
+    assert friendly_error(requests.exceptions.HTTPError(response=r), "arXiv") == \
+        "arXiv: too many requests, wait a minute (HTTP 429)"
+    assert "did not answer in time" in friendly_error(requests.exceptions.ReadTimeout(), "arXiv")

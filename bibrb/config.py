@@ -105,6 +105,35 @@ class ConfigError(Exception):
     pass
 
 
+def _check(key: str, value, default) -> str:
+    """A message if `value` does not have the type of the setting (judged by its default)."""
+    def kind(v):
+        return {bool: "true or false", str: 'a string ("...")', list: "a list [...]"}.get(type(v), type(v).__name__)
+    if isinstance(default, bool):
+        ok = isinstance(value, bool)
+    elif isinstance(default, str):
+        ok = isinstance(value, str)
+    elif key == "export_replace":
+        ok = isinstance(value, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r)
+                                             for r in value)
+        if ok:
+            import re
+            for pat, _ in value:
+                try:
+                    re.compile(pat)
+                except re.error as ex:
+                    return f"export_replace: invalid regular expression {pat!r}: {ex}"
+        else:
+            return "export_replace must be a list of [pattern, replacement] pairs of strings"
+    elif isinstance(default, list):
+        ok = isinstance(value, list) and all(isinstance(x, str) for x in value)
+        if not ok:
+            return f"{key} must be a list of strings, e.g. [\"papers\", \"books\"] (got {value!r})"
+    else:
+        ok = True
+    return "" if ok else f"{key} must be {kind(default)} (got {value!r})"
+
+
 def load(path: str = CONFIG_PATH) -> Config:
     cfg = Config()
     if os.path.exists(path):
@@ -122,6 +151,9 @@ def load(path: str = CONFIG_PATH) -> Config:
         if unknown:
             import sys
             print(f"bibrb: ignoring unknown settings in {where}: {', '.join(unknown)}", file=sys.stderr)
+        problems = [msg for k, v in data.items() if hasattr(cfg, k) for msg in [_check(k, v, getattr(cfg, k))] if msg]
+        if problems:
+            raise ConfigError(f"error in {where}:\n  " + "\n  ".join(problems))
         for k, v in data.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)

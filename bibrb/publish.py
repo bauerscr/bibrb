@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .bibfile import Entry
 from .lookup import same_paper
-from .sources import Hit
+from .sources import Hit, friendly_error
 
 
 @dataclass
@@ -55,7 +55,7 @@ def lookup(e: Entry, query: str, msn_search, by_key: dict) -> PublishProposal:
     try:
         h, how = find_published(e, query, msn_search)
     except Exception as ex:  # noqa: BLE001
-        return PublishProposal(e.key, "error", note=str(ex)[:150])
+        return PublishProposal(e.key, "error", note=friendly_error(ex, "MathSciNet")[:150])
     if h is None:
         return PublishProposal(e.key, "none", note="no published version on MathSciNet (yet)")
     status = "exists" if h.key in by_key else "found"

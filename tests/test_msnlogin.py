@@ -86,3 +86,18 @@ def test_duplicate_setting_gives_readable_error(tmp_path):
     with pytest.raises(config.ConfigError, match="appears twice") as ex:
         config.load(str(link))
     assert str(real) in str(ex.value)
+
+
+def test_config_types_are_checked(tmp_path):
+    import pytest
+    from bibrb import config
+    p = tmp_path / "c.toml"
+    p.write_text('folders = "papers"\ninbox = "no"\nexport_replace = [["(unclosed", "x"]]\nviewer = "evince"\n')
+    with pytest.raises(config.ConfigError) as ex:
+        config.load(str(p))
+    msg = str(ex.value)
+    assert "folders must be a list of strings" in msg and "inbox must be true or false" in msg
+    assert "invalid regular expression" in msg
+    p.write_text('folders = ["papers"]\ninbox = false\nviewer = "evince"\n')
+    c = config.load(str(p))
+    assert c.folders == ["papers"] and c.inbox is False and c.viewer == "evince"

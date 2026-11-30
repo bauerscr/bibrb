@@ -19,15 +19,13 @@ import json
 import os
 import re
 import subprocess
-import threading
-import time
 from dataclasses import asdict, dataclass, field
 
 from rapidfuzz import fuzz
 
 from . import latex
 from .pdfs import DocFile
-from .sources import Hit
+from .sources import Hit, RateLimit, friendly_error
 
 CACHE_VERSION = 1
 GOOD = 75          # minimum score for a proposal
@@ -141,25 +139,14 @@ def same_paper(a: Hit, b: Hit) -> bool:
 
 
 # --------------------------------------------------------------------- finder
-class RateLimit:
-    def __init__(self, interval: float):
-        self.interval, self.last, self.lock = interval, 0.0, threading.Lock()
-
-    def wait(self):
-        with self.lock:
-            delay = self.last + self.interval - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            self.last = time.monotonic()
-
-
 @dataclass
 class Finder:
     search_arxiv: object                 # q -> list[Hit]
     search_mr: object                    # q -> list[Hit]
     cache_path: str = ""
-    arxiv_rate: RateLimit = field(default_factory=lambda: RateLimit(3.0))
-    mr_rate: RateLimit = field(default_factory=lambda: RateLimit(1.0))
+    # the services' own limits are enforced inside arxiv.search / MathSciNet.search
+    arxiv_rate: RateLimit = field(default_factory=lambda: RateLimit(0))
+    mr_rate: RateLimit = field(default_factory=lambda: RateLimit(0))
     read_text: object = first_page
 
     def __post_init__(self):
@@ -219,7 +206,7 @@ class Finder:
         try:
             p = self._lookup(d)
         except Exception as ex:  # noqa: BLE001  (network errors are reported, not cached)
-            return Proposal(d, "error", note=str(ex)[:200])
+            return Proposal(d, "error", note=friendly_error(ex)[:200])
         self._store(p)
         return p
 

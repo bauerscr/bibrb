@@ -9,7 +9,7 @@ import requests
 
 from .. import latex
 from ..bibfile import format_entry
-from . import Hit, USER_AGENT
+from . import ARXIV_RATE, Hit, USER_AGENT
 
 API = "https://export.arxiv.org/api/query"
 NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -36,6 +36,7 @@ def build_query(q: str) -> dict:
 
 def search(q: str, max_results: int = 100, timeout: float = 30) -> tuple[list[Hit], int]:
     """Returns (hits, total number of matches on arXiv)."""
+    ARXIV_RATE.wait()
     params = build_query(q)
     params["max_results"] = max_results
     r = requests.get(API, params=params, timeout=timeout, headers={"User-Agent": USER_AGENT})

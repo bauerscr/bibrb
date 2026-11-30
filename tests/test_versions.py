@@ -70,3 +70,10 @@ def test_update_replaces_and_trashes(tmp_path, monkeypatch):
     assert pdf.read_bytes() == b"%PDF new v4"
     assert trashed == [str(pdf)] and (tmp_path / "trashed.pdf").read_bytes() == b"%PDF old v1"
     assert core.bib.by_key["Bord15"].files == ["papers/Bordenave--Alon-conjecture.pdf"]   # entry unchanged
+
+
+def test_stamp_wins_over_file_name():
+    # 1309.1380v1.pdf was replaced in place by v3: the stamp says v3, the name still v1
+    assert V.local_version("/x/1309.1380v1.pdf", "1309.1380",
+                           lambda p: "arXiv:1309.1380v3 [math.PR] 1 Feb 2015") == 3
+    assert V.local_version("/x/1309.1380v2.pdf", "1309.1380", lambda p: "") == 2   # no stamp: name

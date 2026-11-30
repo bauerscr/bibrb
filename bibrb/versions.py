@@ -40,12 +40,13 @@ class VersionCheck:
 
 def local_version(path: str, aid: str, read_text=first_page) -> int:
     """Version of the arXiv PDF at `path` (0 if it is not recognisably an arXiv PDF of `aid`)."""
-    m = NAME.search(os.path.basename(path))
-    if m and m.group(1) == aid:
-        return int(m.group(2))
+    # the stamp inside the PDF wins: after an update the file name ("…v1.pdf") is stale
     for m in STAMP.finditer(read_text(path)[:4000]):
         if m.group(1) == aid:
             return int(m.group(2))
+    m = NAME.search(os.path.basename(path))
+    if m and m.group(1) == aid:
+        return int(m.group(2))
     return 0
 
 

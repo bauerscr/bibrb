@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -23,7 +24,7 @@ from textual.widgets import Input, Static
 from . import config as configmod
 from . import latex
 from .bibfile import BibParseError, Entry
-from .core import Core
+from .core import BusyError, ConflictError, Core
 from .journals import Group as JGroup
 from . import eprints as ep
 from . import publish as pub
@@ -33,7 +34,7 @@ from .lookup import RateLimit
 from .lookup import Finder, Proposal
 from . import filters as flt
 from .pdfs import DocFile
-from .sources import Hit
+from .sources import Hit, friendly_error
 from .sources import arxiv
 from .widgets import VList
 
@@ -43,7 +44,7 @@ GREEN = "#7FB685"
 RED = "#E06C75"
 YELLOW = "#E5C07B"
 BLUE = "#7AA2F7"
-SPINNER = "·✢✳✶✻✽✻✶✳✢"
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 THEME = Theme(
     name="bibrb", primary=CORAL, secondary=BLUE, accent=CORAL, foreground="#E4E4E4",
@@ -84,6 +85,7 @@ COMMANDS = [
     Command("eprints", "[words]", "find missing arXiv ids (eprint) for entries: MathSciNet, then arXiv"),
     Command("unlink", "", "remove the file field of the selected entry"),
     Command("duplicates", "", "find duplicate entries and merge them", ("dups",)),
+    Command("acceptall", "[score]", "accept all suggestions of the current review list (asks first)"),
     Command("export", "", "write all.bib for LaTeX (export_file) and the iPad index (index_file)"),
     Command("reload", "", "re-read papers.bib and rescan document folders  ^r"),
     Command("help", "", "keys and commands", ("?",)),
@@ -375,7 +377,7 @@ class Main(Screen):
         self._replacing: set[str] = set()     # entries whose current PDF is replaced by the download
         self._from_find = False               # an /mr or /arxiv search started from a /find row
         self._finder: Finder | None = None
-        self._find_cancel = False
+        self._cancel = {job: threading.Event() for job in ("find", "publish", "eprints")}
         self._find_current: Proposal | None = None
 
     # ---------------------------------------------------------- layout
@@ -1073,8 +1075,8 @@ class Main(Screen):
             self.notify("stopped waiting for the download", timeout=2)
             return
         if self.busy_msg:
-            if self.mode in ("find", "eprints", "publish"):
-                self._find_cancel = True
+            if self.mode in self._cancel:
+                self._cancel[self.mode].set()       # stops only the job of this list
             self.busy_msg = ""
         elif self.input.value:
             self.input.value = ""
@@ -1123,10 +1125,6 @@ class Main(Screen):
             if isinstance(x, Command):
                 cmd = x
             else:
-                if name.lower() == "acceptall":
-                    self.input.value = ""
-                    self.accept_all(arg)
-                    return
                 self.notify(f"unknown command /{name}", severity="error")
                 return
         arg = arg.strip()
@@ -1134,7 +1132,9 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
-        if n == "groups":
+        if n == "acceptall":
+            self.accept_all(arg)
+        elif n == "groups":
             self.action_groups()
         elif n == "published":
             self.start_publish(arg)
@@ -1230,7 +1230,10 @@ class Main(Screen):
         if not self.core.cfg.git_pull_on_start or self.core.git_dirty():
             self.app.call_from_thread(self._offer_pull, n)
             return
-        ok, out = self.core.pull()
+        try:
+            ok, out = self.core.pull()
+        except Exception as ex:  # noqa: BLE001
+            ok, out = False, str(ex)
         self.app.call_from_thread(self._pulled_on_start, n, ok, out)
 
     def _pulled_on_start(self, n: int, ok: bool, out: str):
@@ -1262,7 +1265,10 @@ class Main(Screen):
 
     @work(thread=True, exclusive=True, group="git")
     def _pull_worker(self):
-        ok, out = self.core.pull()
+        try:
+            ok, out = self.core.pull()
+        except Exception as ex:  # noqa: BLE001
+            ok, out = False, str(ex)
         self.app.call_from_thread(self._pull_done, ok, out)
 
     def _pull_done(self, ok: bool, out: str):
@@ -1364,7 +1370,7 @@ class Main(Screen):
             self.notify("no unlinked documents match", timeout=2)
             return
         self.proposals = [Proposal(d) for d in files]
-        self._find_cancel = False
+        self._cancel["find"].clear()
         self.set_mode("find", "")
         if not (terms or inbox):
             # no words: just the list; cached results are shown, the rest is looked up on ⏎
@@ -1386,14 +1392,14 @@ class Main(Screen):
         f = self._get_finder()
         n = len(todo)
         for i, p in enumerate(todo):
-            if self._find_cancel:
+            if self._cancel["find"].is_set():
                 break
             new = f.lookup(p.file, refresh=refresh)
             self.app.call_from_thread(self._found, p, new, i + 1, n)
             if i % 10 == 9:
                 f.save()
         f.save()
-        self.app.call_from_thread(self._find_done, self._find_cancel)
+        self.app.call_from_thread(self._find_done, self._cancel["find"].is_set())
 
     def _found(self, old: Proposal, new: Proposal, done: int, total: int):
         if new.status == "add" and new.hit is not None:
@@ -1711,8 +1717,25 @@ class Main(Screen):
             self.app.copy_to_clipboard(key)
             self.notify(f"copied {key}", timeout=1.5)
 
+    def _safely(self, action, keep=None) -> bool:
+        """Run a core change from the UI; show busy / conflict / other errors instead of raising."""
+        try:
+            action()
+        except BusyError as ex:
+            self.notify(str(ex), title="busy", severity="warning", timeout=5)
+            return False
+        except Exception as ex:  # noqa: BLE001
+            self.notify(str(ex), title="not done", severity="error", timeout=8)
+            return False
+        self.after_change(keep=keep)
+        return True
+
     def action_reload(self):
-        self.core.refresh(rescan=True)
+        try:
+            self.core.refresh(rescan=True)
+        except BusyError as ex:
+            self.notify(str(ex), title="busy", severity="warning", timeout=5)
+            return
         self._cand_cache.clear()
         self.update_header()
         self.refresh_list(keep=self._sel_key())
@@ -1833,7 +1856,11 @@ class Main(Screen):
                 new = mine + [g]
                 verb = "added to"
             try:
-                self.core.set_groups(e.key, new)
+                self.core.set_groups(e.key, new, expected=mine)
+            except ConflictError as ex:
+                self.notify(f"{ex}: shown again", title="groups", severity="warning", timeout=6)
+                self.action_groups(self.core.bib.by_key.get(e.key))
+                return
             except Exception as ex:  # noqa: BLE001
                 self.notify(str(ex), title="groups", severity="error", timeout=6)
                 return
@@ -1893,7 +1920,7 @@ class Main(Screen):
             rel, url = self.core.download_pdf(key, source, find_arxiv, replace=key in self._replacing)
             err = None
         except Exception as ex:  # noqa: BLE001
-            rel, url, err = "", "", str(ex)
+            rel, url, err = "", "", friendly_error(ex)
         self.app.call_from_thread(self._download_done, key, rel, url, err, source)
 
     def _download_done(self, key: str, rel: str, url: str, err: str | None, source: str = "doi"):
@@ -2086,7 +2113,7 @@ class Main(Screen):
             return
         self.app.push_screen(Choice(f"Remove file link from {e.key}?", Text("\n".join(e.files)),
                                     [("Unlink (file stays on disk)", True), ("Cancel", False)]),
-                             lambda ok: ok and (self.core.unlink(e.key), self.after_change(keep=e.key)))
+                             lambda ok: ok and self._safely(lambda: self.core.unlink(e.key), keep=e.key))
 
     def action_delete_key(self):
         """Del deletes the character after the cursor; with nothing after the cursor (e.g. right
@@ -2158,6 +2185,9 @@ class Main(Screen):
                 return
             try:
                 trashed = self.core.delete(e.key, trash_files=(what == "trash"))
+                if self.core.last_kept:
+                    self.notify("kept " + "; ".join(self.core.last_kept), title="not trashed",
+                                severity="warning", timeout=8)
             except Exception as ex:  # noqa: BLE001
                 self.notify(str(ex), title="delete failed", severity="error", timeout=8)
                 return
@@ -2181,17 +2211,17 @@ class Main(Screen):
             self.notify("no arXiv preprints (entries with an arXiv id and no MR number)", timeout=3)
             return
         self.publish_props = [pub.PublishProposal(e.key) for e in entries]
-        self._find_cancel = False
+        self._cancel["publish"].clear()
         self.set_mode("publish", "")
         self.busy_msg = f"Asking MathSciNet about {len(entries)} preprints…"
         self._publish_worker([e.key for e in entries])
 
     @work(thread=True, exclusive=True, group="publish")
     def _publish_worker(self, keys: list[str]):
-        rate = RateLimit(1.0)
+        rate = RateLimit(0)                 # MathSciNet's limit is enforced in MathSciNet.search
         by = self.core.bib.by_key
         for i, k in enumerate(keys):
-            if self._find_cancel:
+            if self._cancel["publish"].is_set():
                 break
             e = by.get(k)
             if e is None:
@@ -2372,7 +2402,7 @@ class Main(Screen):
             self.notify("all matching entries have an arXiv id", timeout=3)
             return
         self.eprint_props = [ep.EprintProposal(e.key) for e in entries]
-        self._find_cancel = False
+        self._cancel["eprints"].clear()
         self.set_mode("eprints", "")
         self.busy_msg = f"Asking MathSciNet about {sum(1 for e in entries if e.mrnumber)} MR entries…"
         self._eprint_worker([e.key for e in entries])
@@ -2406,10 +2436,10 @@ class Main(Screen):
         self.app.call_from_thread(self._eprints_found,
                                   [ep.EprintProposal(e.key, "none", note=f"before {ep.ARXIV_START}")
                                    for e in rest if not ep.worth_arxiv_search(e)])
-        rate = RateLimit(3.0)
+        rate = RateLimit(0)                 # arXiv's 3 s limit is enforced in arxiv.search
         search = lambda q: arxiv.search(q)[0]  # noqa: E731
         for i, e in enumerate(todo):
-            if self._find_cancel:
+            if self._cancel["eprints"].is_set():
                 break
             p = cache.get(e)
             if p is None:
@@ -2528,7 +2558,10 @@ class Main(Screen):
             return
         self._edit_loop(e.key, e.raw)
 
-    def _edit_loop(self, key: str, text: str):
+    def _edit_loop(self, key: str, text: str, original: str | None = None):
+        """Edit `text` in $EDITOR; `original` is the entry as it was on disk when editing started
+        (so a change by JabRef / git pull meanwhile is noticed instead of overwritten)."""
+        original = text if original is None else original
         with tempfile.NamedTemporaryFile("w", suffix=".bib", prefix=f"bibrb-{key}-", delete=False) as f:
             f.write(text.rstrip() + "\n")
             tmp = f.name
@@ -2541,12 +2574,35 @@ class Main(Screen):
         if new.strip() == text.strip():
             self.notify("no changes", timeout=1.5)
             return
+        self._save_edit(key, new, original)
+
+    def _save_edit(self, key: str, new: str, original: str | None):
         try:
-            newkey = self.core.replace_raw(key, new)
+            newkey = self.core.replace_raw(key, new, original=original)
+        except ConflictError as ex:
+            cur = self.core.bib.by_key.get(key)
+            body = Group(Text(str(ex) + "\n\nNow on disk:", style=YELLOW),
+                         self._bib_syntax(cur.raw) if cur else Text("(entry gone)", style=MUTED))
+            choices = ([("Overwrite with my version", "overwrite"),
+                        ("Edit my version again", "edit")] if cur else []) + [("Discard my changes", None)]
+
+            def done(c):
+                if c == "overwrite":
+                    self._save_edit(key, new, None)
+                elif c == "edit":
+                    self._edit_loop(key, new, original=cur.raw)
+            self.app.push_screen(Choice("The entry changed meanwhile", body, choices), done)
+            return
+        except BusyError as ex:
+            self.app.push_screen(Choice("Not saved yet", Text(str(ex), style=YELLOW),
+                                        [("Try again", "retry"), ("Edit again", "edit"), ("Discard changes", None)]),
+                                 lambda c: (self._save_edit(key, new, original) if c == "retry"
+                                            else c == "edit" and self._edit_loop(key, new, original)))
+            return
         except (BibParseError, KeyError, ValueError) as ex:
             self.app.push_screen(Choice("Could not save entry", Text(str(ex), style=RED),
                                         [("Edit again", True), ("Discard changes", False)]),
-                                 lambda again: again and self._edit_loop(key, new))
+                                 lambda again: again and self._edit_loop(key, new, original))
             return
         self.notify(f"saved {newkey}", timeout=2)
         self.after_change(keep=newkey)
@@ -2587,7 +2643,8 @@ class Main(Screen):
                 hits = self.core.msn.search(q)
                 note = self.core.msn.last_mode
         except Exception as ex:  # noqa: BLE001
-            self.app.call_from_thread(self._search_failed, source, str(ex))
+            self.app.call_from_thread(self._search_failed, source,
+                                      friendly_error(ex, "arXiv" if source == "arxiv" else "MathSciNet"))
             return
         self.app.call_from_thread(self._search_done, source, q, hits, note)
 
@@ -2662,7 +2719,7 @@ class Main(Screen):
                                     replace_key=replace_key if what == "replace" else None)
             err = None
         except Exception as ex:  # noqa: BLE001
-            key, err = (h.key if h.key in self.core.bib.by_key else None), str(ex)
+            key, err = (h.key if h.key in self.core.bib.by_key else None), friendly_error(ex)
         self.app.call_from_thread(self._add_done, key, err, what)
 
     def _add_done(self, key, err, what):
@@ -2811,6 +2868,10 @@ class Main(Screen):
             self.app.push_screen(Choice(f"Add {len(found)} arXiv ids?", body, [("Add all", True), ("Cancel", False)]),
                                  lambda ok: ok and self._apply_eprints(found))
             return
+        if self.mode != "match":
+            self.notify("/acceptall works in the review lists: /match, /find, /duplicates, /eprints, "
+                        "/published, /versions", timeout=5)
+            return
         todo = [p for p in self.match_pairs if p[2] >= thr]
         if not todo:
             self.notify(f"no suggestions ≥ {thr:.0f}", timeout=2)
@@ -2825,15 +2886,17 @@ class Main(Screen):
         def done(ok):
             if not ok:
                 return
-            n = 0
+            n, errors = 0, []
             for p in todo:
                 try:
                     self.core.link(p[0].key, p[1])
                     n += 1
-                except Exception:  # noqa: BLE001
-                    pass
-            self.match_pairs = [p for p in self.match_pairs if p not in todo]
-            self.notify(f"linked {n} documents", timeout=3)
+                except Exception as ex:  # noqa: BLE001
+                    errors.append(f"{p[0].key}: {ex}")
+            done_keys = {p[0].key for p in todo} - {e.split(":")[0] for e in errors}
+            self.match_pairs = [p for p in self.match_pairs if p[0].key not in done_keys]
+            self.notify(f"linked {n} documents" + (f" · {len(errors)} failed: {errors[0]}" if errors else ""),
+                        severity="warning" if errors else "information", timeout=6)
             self.after_change()
         self.app.push_screen(Choice(f"Link all {len(todo)} suggestions with score ≥ {thr:.0f}?", body,
                                     [("Link all", True), ("Cancel", False)]), done)
