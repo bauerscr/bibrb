@@ -1,0 +1,1 @@
+../../../BibrbReader.swiftpm/ContentView.swift
