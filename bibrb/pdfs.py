@@ -22,6 +22,7 @@ class DocFile:
     norm: str           # normalised words for matching
     author_part: str    # normalised part before '--' (if the house convention is used)
     arxiv: str = ""
+    normrel: str = ""   # normalised relative path, for filtering lists
 
     @property
     def name(self) -> str:
@@ -80,7 +81,35 @@ class Library:
     def _make(self, rel: str, folder: str) -> DocFile:
         norm, auth = _norm_filename(rel)
         m = latex.ARXIV_RE.search(os.path.basename(rel))
-        return DocFile(rel, os.path.join(self.root, rel), folder, norm, auth, m.group(1) if m else "")
+        return DocFile(rel, os.path.join(self.root, rel), folder, norm, auth, m.group(1) if m else "",
+                       latex.normalize(rel))
+
+    def update(self, *paths: str):
+        """Bring single files up to date (added, moved or trashed) without rescanning everything."""
+        changed = False
+        for p in paths:
+            rel = self.relpath(p)
+            folder = self._folder_of(rel)
+            name = os.path.basename(rel)
+            exists = (folder is not None and os.path.isfile(self.abspath(rel))
+                      and name.lower().endswith(DOC_EXT) and not name.startswith("."))
+            if rel in self.by_rel and not exists:
+                del self.by_rel[rel]
+                changed = True
+            elif exists:
+                self.by_rel[rel] = self._make(rel, folder)
+                changed = True
+        if changed:
+            self.files = sorted(self.by_rel.values(), key=lambda d: d.rel.lower())
+
+    def _folder_of(self, rel: str) -> str | None:
+        """'papers' etc. for files in a document folder, '' for loose files in the root, else None."""
+        if rel.startswith(".."):
+            return None
+        parts = rel.split(os.sep)
+        if len(parts) == 1:
+            return "" if self.inbox else None
+        return parts[0] if parts[0] in self.folders else None
 
     def relpath(self, p: str) -> str:
         p = os.path.expanduser(p)

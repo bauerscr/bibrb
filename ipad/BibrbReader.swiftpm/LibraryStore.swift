@@ -10,6 +10,17 @@ final class LibraryStore: ObservableObject {
     @Published var loading = false
     @Published var query = ""
     @Published var sort: SortOrder = .relevance
+    @Published var shelf: Shelf? = .all
+    @Published var tokens: [FilterToken] = []
+    @Published var previewURL: URL? = nil              // shown with Quick Look
+    @Published private(set) var recents: [String] = UserDefaults.standard.stringArray(forKey: "recentKeys") ?? []
+
+    // derived from the index when it is loaded
+    private(set) var byKey: [String: BibEntry] = [:]
+    private(set) var folders: [NamedCount] = []
+    private(set) var groups: [NamedCount] = []
+    private var journalCounts: [NamedCount] = []
+    private var authorCounts: [(token: String, name: String, count: Int)] = []
 
     private let bookmarkKey = "libraryFolderBookmark"
     private var indexDate: Date? = nil
@@ -22,13 +33,104 @@ final class LibraryStore: ObservableObject {
 
     var results: [BibEntry] {
         guard let index else { return [] }
-        return search(index.entries, text: query, sort: sort)
+        var pool = index.entries
+        let current = shelf ?? .all
+        var recentPos: [String: Int] = [:]
+        switch current {
+        case .all: break
+        case .withPDF: pool = pool.filter { $0.hasFile }
+        case .recent:
+            recentPos = Dictionary(recents.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            pool = pool.filter { recentPos[$0.key] != nil }
+        case .folder(let f): pool = pool.filter { e in e.files.contains { $0.hasPrefix(f + "/") } }
+        case .group(let g): pool = pool.filter { $0.groups.contains(g) }
+        }
+        if !tokens.isEmpty {
+            pool = pool.filter { e in tokens.allSatisfy { $0.matches(e) } }
+        }
+        var res = search(pool, text: query, sort: sort)
+        if current == .recent && query.trimmingCharacters(in: .whitespaces).isEmpty && sort == .relevance {
+            res.sort { (recentPos[$0.key] ?? 0) < (recentPos[$1.key] ?? 0) }      // most recent first
+        }
+        return res
     }
 
     var topJournals: [String] {
-        guard let index else { return [] }
-        return index.journals.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
-            .prefix(40).map { $0.key }
+        journalCounts.prefix(40).map { $0.name }
+    }
+
+    func entry(_ key: String?) -> BibEntry? {
+        key.flatMap { byKey[$0] }
+    }
+
+    func addToken(_ t: FilterToken) {
+        if !tokens.contains(t) { tokens.append(t) }
+    }
+
+    /// Search suggestions for the word being typed: authors (most papers first), then journals.
+    func suggestions(for text: String) -> [FilterToken] {
+        guard !text.hasSuffix(" "), let last = text.split(separator: " ").last else { return [] }
+        let word = normalize(String(last))
+        guard word.count >= 2, !word.contains(":") else { return [] }
+        var out: [FilterToken] = Array(authorCounts.lazy.filter { $0.token.hasPrefix(word) }.prefix(5)
+            .map { FilterToken(kind: .author, value: $0.name) })
+        out += Array(journalCounts.lazy.filter { normalize($0.name).contains(word) }.prefix(3)
+            .map { FilterToken(kind: .journal, value: $0.name) })
+        return out.filter { !tokens.contains($0) }
+    }
+
+    private func rebuildDerived(_ idx: LibraryIndex) {
+        byKey = Dictionary(idx.entries.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var f: [String: Int] = [:], g: [String: Int] = [:]
+        var a: [String: (name: String, count: Int)] = [:]
+        for e in idx.entries {
+            for top in Set(e.files.compactMap { $0.contains("/") ? String($0.split(separator: "/")[0]) : nil }) {
+                f[top, default: 0] += 1
+            }
+            for grp in e.groups { g[grp, default: 0] += 1 }
+            for name in (e.authors.isEmpty ? e.editors : e.authors) {
+                let last = lastName(name)
+                let tok = authorToken(last)
+                a[tok] = (a[tok]?.name ?? last, (a[tok]?.count ?? 0) + 1)
+            }
+        }
+        let byCount: (NamedCount, NamedCount) -> Bool = { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+        folders = f.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
+        groups = g.map { NamedCount(name: $0.key, count: $0.value) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        journalCounts = idx.journals.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
+        authorCounts = a.map { (token: $0.key, name: $0.value.name, count: $0.value.count) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+    }
+
+    // MARK: documents
+
+    /// The first document of the entry that is on this iPad.
+    func firstFileURL(_ e: BibEntry) -> URL? {
+        guard let rel = e.files.first(where: { fileExists($0) }) else { return nil }
+        return fileURL(rel)
+    }
+
+    func canOpen(_ e: BibEntry) -> Bool { firstFileURL(e) != nil }
+
+    /// Show a document with Quick Look (PDF and other formats, with Share and Markup).
+    func open(_ e: BibEntry, file rel: String? = nil) {
+        let url: URL?
+        if let rel { url = fileExists(rel) ? fileURL(rel) : nil } else { url = firstFileURL(e) }
+        guard let url else { return }
+        noteRecent(e.key)
+        previewURL = url
+    }
+
+    func itemProvider(for e: BibEntry) -> NSItemProvider {
+        if let url = firstFileURL(e), let p = NSItemProvider(contentsOf: url) { return p }
+        return NSItemProvider(object: e.key as NSString)
+    }
+
+    private func noteRecent(_ key: String) {
+        recents.removeAll { $0 == key }
+        recents.insert(key, at: 0)
+        if recents.count > 50 { recents.removeLast(recents.count - 50) }
+        UserDefaults.standard.set(recents, forKey: "recentKeys")
     }
 
     // MARK: folder
@@ -92,6 +194,7 @@ final class LibraryStore: ObservableObject {
                 self.loading = false
                 switch result {
                 case .success(let idx):
+                    self.rebuildDerived(idx)
                     self.index = idx
                     self.indexDate = date
                     self.problem = nil

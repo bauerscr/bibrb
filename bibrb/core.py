@@ -90,6 +90,13 @@ class Core:
         self.groups = group_counts(entries)
         self._order = {e.key: i for i, e in enumerate(entries)}
 
+    def warm(self):
+        """Fill the per-entry search caches (run in the background at start, so the first search is
+        as fast as the next ones)."""
+        for e in list(self.bib.entries):
+            e.haystack
+            self._rank_strings(e)
+
     @_writer
     def reload_if_changed(self) -> bool:
         if self.bib.reload_if_changed():
@@ -225,7 +232,7 @@ class Core:
                 shutil.move(*moved)                 # put the file back where it was
             raise
         if moved:
-            self.lib.scan()
+            self.lib.update(*moved)
         self.refresh()
         self.log.append(("link", key))
         return rel
@@ -248,7 +255,7 @@ class Core:
         if trash_files:
             trashed, self.last_kept = self._trash_files(files, key)
         if trashed:
-            self.lib.scan()
+            self.lib.update(*trashed)
         self.refresh()
         self.log.append(("delete", key))
         return trashed
@@ -325,7 +332,7 @@ class Core:
     def trash_file(self, d: DocFile):
         """Move a document to the trash (gio) and rescan."""
         _gio_trash(d.path)
-        self.lib.scan()
+        self.lib.update(d.path)
         self.refresh()
 
     @_writer
@@ -462,9 +469,9 @@ class Core:
             with open(tmp, "wb") as f:
                 f.write(data)
         try:
-            self.last_kept = []
+            self.last_kept, trashed = [], []
             if replace:
-                _, self.last_kept = self._trash_files(list(e.files), key)
+                trashed, self.last_kept = self._trash_files(list(e.files), key)
             dest = self.canonical_path(e, ".pdf")
             os.replace(tmp, dest)
         except BaseException:
@@ -473,7 +480,7 @@ class Core:
             elif os.path.exists(tmp):
                 os.unlink(tmp)
             raise
-        self.lib.scan()
+        self.lib.update(dest, *trashed)
         rel = os.path.relpath(dest, self.cfg.root)
         self.bib.set_field(key, "file", f":{rel}:PDF")
         self.refresh()

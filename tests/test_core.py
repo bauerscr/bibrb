@@ -114,3 +114,14 @@ def test_queries(core):
     assert core.query_for_entry(e, "mr") == "MR1"
     d = core.unlinked_files()[0]
     assert core.query_for_file(d, "arxiv").startswith("au:Abdelghani ti:Mass")
+
+
+def test_library_update_matches_rescan(core):
+    from bibrb.pdfs import Library
+    loose = [d for d in core.unlinked_files() if d.folder == ""][0]
+    core.link("MR1", loose)                                   # moves the loose file into papers/
+    fresh = Library(core.cfg.root, core.cfg.folders, core.cfg.inbox)
+    fresh.scan()
+    assert [d.rel for d in core.lib.files] == [d.rel for d in fresh.files]
+    assert core.lib.by_rel.keys() == fresh.by_rel.keys()
+    assert all(d.normrel for d in core.lib.files)

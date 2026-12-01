@@ -1,142 +1,210 @@
 import SwiftUI
-import PDFKit
 import UIKit
 
-/// Information about the selected paper, shown in the panel at the bottom of the list.
+/// Information about the selected paper, in a panel at the bottom of the list (like a sheet in
+/// Maps): drag the grabber up to enlarge it, down to shrink or close it; tap it to toggle; Esc closes.
 struct EntryPanel: View {
     @EnvironmentObject var store: LibraryStore
     let entry: BibEntry
+    let available: CGFloat                  // height of the area the list and panel share
     let close: () -> Void
     let searchAuthor: (String) -> Void
-    @State private var openPDF: PDFItem? = nil
+    @State private var expanded = false
     @State private var copied: String? = nil
-    @State private var showBibtex = false
+    @GestureState(resetTransaction: Transaction(animation: .snappy)) private var drag: CGFloat = 0
+
+    private var baseHeight: CGFloat { available * (expanded ? 0.85 : 0.42) }
+    private var height: CGFloat { min(available * 0.92, max(90, baseHeight - drag)) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top) {
-                    Text(entry.title).font(.title3.weight(.semibold)).textSelection(.enabled)
-                    Spacer()
-                    Button(action: close) {
-                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Close")
-                }
-                if !entry.authors.isEmpty || !entry.editors.isEmpty {
-                    // each name is a link: tap → search for papers by that author
-                    Text(authorsText)
-                        .tint(.blue)
-                        .environment(\.openURL, OpenURLAction { url in
-                            let prefix = "bibrb-author:"
-                            let s = url.absoluteString
-                            if s.hasPrefix(prefix), let name = String(s.dropFirst(prefix.count)).removingPercentEncoding {
-                                searchAuthor(name)
-                                return .handled
-                            }
-                            return .systemAction
-                        })
-                }
-                Text([entry.venue, entry.year].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            grabber
+            ScrollView {
+                details
+                    .padding([.horizontal, .bottom])
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 14, topTrailingRadius: 14))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: -2)
+        .onChange(of: entry.key) { _, _ in copied = nil }
+    }
 
-                HStack {
-                    Text(entry.key).font(.body.monospaced().weight(.semibold)).foregroundStyle(.tint)
-                    Button { copy(entry.key, what: "key") } label: { Image(systemName: "doc.on.doc") }
-                        .buttonStyle(.borderless)
-                    Spacer()
-                }
-
-                HStack(alignment: .center, spacing: 16) {
-                    documents
-                    Spacer(minLength: 0)
-                    links
-                }
-
-                if !entry.groups.isEmpty {
-                    HStack {
-                        ForEach(entry.groups, id: \.self) { g in
-                            Text(g).font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(.quaternary, in: Capsule())
+    private var grabber: some View {
+        Capsule()
+            .fill(.tertiary)
+            .frame(width: 40, height: 5)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture()
+                    .updating($drag) { v, state, _ in state = v.translation.height }
+                    .onEnded { v in
+                        let end = baseHeight - v.predictedEndTranslation.height
+                        if end < available * 0.22 {
+                            close()
+                        } else {
+                            withAnimation(.snappy) { expanded = end > available * 0.62 }
                         }
                     }
-                }
+            )
+            .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
+            .accessibilityElement()
+            .accessibilityLabel(expanded ? "Make the panel smaller" : "Make the panel larger")
+            .accessibilityAddTraits(.isButton)
+    }
 
-                // BibTeX: collapsed by default, copy without expanding
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(entry.title.isEmpty ? entry.key : entry.title)
+                    .font(.title3.weight(.semibold))
+                    .textSelection(.enabled)
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close")
+            }
+
+            if !entry.authors.isEmpty || !entry.editors.isEmpty {
+                // each name is a link: tap → papers by that author
+                Text(authorsText)
+                    .environment(\.openURL, OpenURLAction { url in
+                        let prefix = "bibrb-author:"
+                        let s = url.absoluteString
+                        if s.hasPrefix(prefix), let name = String(s.dropFirst(prefix.count)).removingPercentEncoding {
+                            searchAuthor(name)
+                            return .handled
+                        }
+                        return .systemAction
+                    })
+            }
+            let venue = [entry.venue, entry.year].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !venue.isEmpty {
+                Text(venue).foregroundStyle(.secondary)
+            }
+
+            actions
+            documents
+            links
+
+            if !entry.groups.isEmpty {
                 HStack {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) { showBibtex.toggle() }
-                    } label: {
-                        Label("BibTeX", systemImage: showBibtex ? "chevron.down" : "chevron.right")
+                    ForEach(entry.groups, id: \.self) { g in
+                        Label(g, systemImage: "tag")
+                            .font(.caption)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
                     }
-                    .buttonStyle(.borderless)
-                    Spacer()
-                    Button { copy(entry.bibtex, what: "BibTeX") } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        .buttonStyle(.borderless)
-                }
-                if showBibtex {
-                    Text(entry.bibtex)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-                }
-                if let copied {
-                    Text("Copied \(copied)").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(.background)
-        .onChange(of: entry.key) { _, _ in showBibtex = false; copied = nil }
-        .fullScreenCover(item: $openPDF) { item in
-            PDFScreen(url: item.url, title: entry.title)
+
+            LabeledContent("Key") {
+                Text(entry.key).font(.body.monospaced()).textSelection(.enabled)
+            }
+            DisclosureGroup("BibTeX") {
+                Text(entry.bibtex)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }
         }
     }
 
+    /// Open · Share · Copy
+    private var actions: some View {
+        HStack(spacing: 10) {
+            if store.canOpen(entry) {
+                Button { store.open(entry) } label: { Label("Open", systemImage: "doc.richtext") }
+                    .buttonStyle(.borderedProminent)
+            }
+            if let url = store.firstFileURL(entry) {
+                ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                    .buttonStyle(.bordered)
+            }
+            Menu {
+                Button("Key") { copy(entry.key, what: "key") }
+                Button { copy("\\cite{\(entry.key)}", what: "\\cite") } label: {
+                    Text(verbatim: "\\cite{\(entry.key)}")
+                }
+                Button("BibTeX") { copy(entry.bibtex, what: "BibTeX") }
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            if let copied {
+                Text("Copied \(copied)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Only shown when there is something to say: several documents, or one not on this iPad.
     @ViewBuilder
     private var documents: some View {
         if entry.files.isEmpty {
             Label("No document", systemImage: "doc").foregroundStyle(.secondary)
-        } else {
+        } else if entry.files.count > 1 || !store.canOpen(entry) {
             VStack(alignment: .leading, spacing: 6) {
-            ForEach(entry.files, id: \.self) { rel in
-                let exists = store.fileExists(rel)
-                let url = store.fileURL(rel)
-                HStack {
-                    if exists, let url, url.pathExtension.lowercased() == "pdf" {
-                        Button { openPDF = PDFItem(url: url) } label: { Label("Open PDF", systemImage: "doc.richtext") }
-                            .buttonStyle(.borderedProminent)
-                    } else if exists, let url {
-                        ShareLink(item: url) { Label("Open in…", systemImage: "square.and.arrow.up") }
-                            .buttonStyle(.bordered)
+                ForEach(entry.files, id: \.self) { rel in
+                    if store.fileExists(rel) {
+                        Button { store.open(entry, file: rel) } label: {
+                            Label((rel as NSString).lastPathComponent, systemImage: "doc")
+                                .lineLimit(1).truncationMode(.middle)
+                        }
                     } else {
-                        Label("not on this iPad (yet)", systemImage: "icloud.slash").foregroundStyle(.secondary)
+                        Label("\((rel as NSString).lastPathComponent): not on this iPad (yet)",
+                              systemImage: "icloud.slash")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
                     }
-                    Text(rel).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
-            }
+            .font(.callout)
         }
+    }
+
+    private struct WebLink: Identifiable {
+        let label: String
+        let url: URL
+        var id: String { label }
+    }
+
+    private var webLinks: [WebLink] {
+        var out: [WebLink] = []
+        if !entry.arxiv.isEmpty, let u = URL(string: "https://arxiv.org/abs/\(entry.arxiv)") {
+            out.append(WebLink(label: "arXiv:\(entry.arxiv)", url: u))
+        }
+        if !entry.doi.isEmpty, let u = URL(string: "https://doi.org/\(entry.doi)") {
+            out.append(WebLink(label: "DOI", url: u))
+        }
+        if !entry.mr.isEmpty, let u = URL(string: "https://mathscinet.ams.org/mathscinet/article?mr=\(entry.mr)") {
+            out.append(WebLink(label: "MR\(entry.mr)", url: u))
+        }
+        return out
     }
 
     @ViewBuilder
     private var links: some View {
-        HStack(spacing: 16) {
-            if !entry.arxiv.isEmpty, let u = URL(string: "https://arxiv.org/abs/\(entry.arxiv)") {
-                Link("arXiv:\(entry.arxiv)", destination: u)
+        if !webLinks.isEmpty {
+            HStack(spacing: 16) {
+                ForEach(webLinks) { l in
+                    Link(destination: l.url) { Label(l.label, systemImage: "safari") }
+                }
             }
-            if !entry.doi.isEmpty, let u = URL(string: "https://doi.org/\(entry.doi)") {
-                Link("DOI", destination: u)
-            }
-            if !entry.mr.isEmpty, let u = URL(string: "https://mathscinet.ams.org/mathscinet/article?mr=\(entry.mr)") {
-                Link("MR\(entry.mr)", destination: u)
-            }
+            .font(.callout)
         }
-        .font(.callout)
     }
 
     private var authorsText: AttributedString {
@@ -157,48 +225,5 @@ struct EntryPanel: View {
     private func copy(_ s: String, what: String) {
         UIPasteboard.general.string = s
         copied = what
-    }
-}
-
-struct PDFItem: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
-
-struct PDFScreen: View {
-    let url: URL
-    let title: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            PDFKitView(url: url)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                    }
-                }
-        }
-    }
-}
-
-struct PDFKitView: UIViewRepresentable {
-    let url: URL
-
-    func makeUIView(context: Context) -> PDFView {
-        let v = PDFView()
-        v.autoScales = true
-        v.displayMode = .singlePageContinuous
-        v.displayDirection = .vertical
-        v.document = PDFDocument(url: url)
-        return v
-    }
-
-    func updateUIView(_ v: PDFView, context: Context) {
-        if v.document?.documentURL != url { v.document = PDFDocument(url: url) }
     }
 }

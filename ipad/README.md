@@ -23,14 +23,21 @@ When updating the app, delete the old `BibrbReader.swiftpm` before unzipping the
 Files creates `BibrbReader.swiftpm 2` and the shortcut keeps pointing to the old copy.
 
 ## Using it
-* Search field: all words must match (accents and case ignored), like the terminal app.
-  Filters: `au:name` (start of a last name; several must all match), `y:2020`, `y:2015-2020`, `y:2020-`,
-  `y:-1990`, `j:journal words` (several `j:` = any of them), `+pdf` / `-pdf`.
-  The ⏷ menu adds filters (journals with counts), sorts (relevance/recent, author, year), reloads.
-* The list uses the full width. Tapping an entry opens its information in a panel at the bottom
-  (tap again or ✕ to close): title, authors (tap a name to search for that author's papers), venue, key (copy), **Open PDF** (PDFKit), other formats
-  (DjVu) via "Open in…", links to arXiv / DOI / MathSciNet, groups. The BibTeX is collapsed
-  (tap "BibTeX" to show it; "Copy" works without expanding).
+* **Sidebar**: all papers, papers with a PDF, recently opened, the folders (papers, books, RB) and your
+  groups. In portrait it slides in from the left edge.
+* **Search field**: all words must match (accents and case ignored), like the terminal app.
+  Typing an author or journal name suggests it as a filter token (a chip in the field); tapping an
+  author in the panel shows that author's papers. Text filters still work: `au:name`, `y:2020`,
+  `y:2015-2020`, `y:2020-`, `y:-1990`, `j:journal words`, `+pdf` / `-pdf`.
+  The ⏷ menu sorts (relevance/recent, author, year), adds filters (with PDF, recent years, journals),
+  reloads the index and changes the folder.
+* **List**: tap a paper to show its information in the panel at the bottom. Drag the panel's grabber up
+  to enlarge it, down to shrink or close it (or tap ✕ / Esc). Swipe right to open the document, left
+  to copy the key; long-press for Open, Share, Copy key / `\cite{…}` / BibTeX and the authors' papers.
+  Drag a row into another app (Split View) to hand over the PDF.
+* **Documents** open in Quick Look (PDF and other formats it knows), with page thumbnails, search,
+  Share and "Open in…" another app (e.g. a PDF annotator). DjVu files are offered via Share.
+* **Keyboard**: ↑↓ move, Return or ⌘O opens, Esc closes the panel.
 * A new index (after `/export` on the computer and a Möbius sync) is picked up when the app comes to the
   foreground, or with pull-to-refresh / "Reload index".
 

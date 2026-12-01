@@ -329,24 +329,8 @@ class BibFile:
             return True
         return False
 
-    def _write(self, text: str, keys: Counter | None = None):
-        """Write `text` atomically -- but only if it still parses as well as the current text and
-        (if given) contains exactly the expected keys, so a broken edit can never hide entries."""
-        entries, errors = parse_text(text)
-        if len(errors) > len(self.errors):
-            raise BibParseError("not saved, the file would no longer be readable: " + errors[-1])
-        got = Counter(e.key for e in entries)
-        had = {k for k, c in self._keys().items() if c > 1}
-        dups = sorted(k for k, c in got.items() if c > 1 and k not in had)
-        if dups:
-            raise BibParseError(f"not saved, duplicate key: {', '.join(dups)}")
-        if keys is not None:
-            if got != keys:
-                extra = sorted((got - keys).elements())
-                missing = sorted((keys - got).elements())
-                raise BibParseError("not saved, unexpected change of keys"
-                                    + (f": duplicate/new {', '.join(extra)}" if extra else "")
-                                    + (f"; missing {', '.join(missing)}" if missing else ""))
+    def _write_text(self, text: str):
+        """Write `text` atomically (temp file in the same folder, fsync, rename); .bak once per session."""
         if not self._backed_up:
             shutil.copy2(self.path, self.path + ".bak")
             self._backed_up = True
@@ -363,57 +347,96 @@ class BibFile:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
+
+    def _splice(self, edits: list[tuple[int, int, str, int | None]], keys: Counter):
+        """Apply edits to the text and write it.  Each edit (start, end, text, entry_offset) replaces
+        text[start:end] by `text`, which is empty or contains one validated entry at entry_offset.
+
+        Everything outside the edits stays byte-identical, so only the new entries are parsed;
+        the other Entry objects are kept (with their caches) and only shifted.  Before writing,
+        the keys are checked: no new duplicate key and exactly the expected set."""
+        edits = sorted(edits, key=lambda x: x[0])
+        out, pos, delta = [], 0, 0
+        old, oi = self.entries, 0
+        kept: list[tuple[Entry, int]] = []          # (entry, shift)
+        new_entries: list[Entry] = []
+        order: list[tuple[int, object]] = []        # (new start, entry or ("new", index))
+        for start, end, text, off in edits:
+            out.append(self.text[pos:start])
+            while oi < len(old) and old[oi].start < start:
+                kept.append((old[oi], delta))
+                order.append((old[oi].start + delta, old[oi]))
+                oi += 1
+            while oi < len(old) and old[oi].start < end:     # replaced / deleted
+                oi += 1
+            if off is not None:
+                ent = parse_entry(_entry_text(text[off:]), start + delta + off)
+                new_entries.append(ent)
+                order.append((ent.start, ent))
+            out.append(text)
+            delta += len(text) - (end - start)
+            pos = end
+        out.append(self.text[pos:])
+        while oi < len(old):
+            kept.append((old[oi], delta))
+            order.append((old[oi].start + delta, old[oi]))
+            oi += 1
+        got = Counter(e.key for _, e in order)
+        had = {k for k, c in self._keys().items() if c > 1}
+        dups = sorted(k for k, c in got.items() if c > 1 and k not in had)
+        if dups:
+            raise BibParseError(f"not saved, duplicate key: {', '.join(dups)}")
+        if got != keys:
+            extra, missing = sorted((got - keys).elements()), sorted((keys - got).elements())
+            raise BibParseError("not saved, unexpected change of keys"
+                                + (f": duplicate/new {', '.join(extra)}" if extra else "")
+                                + (f"; missing {', '.join(missing)}" if missing else ""))
+        text = "".join(out)
+        self._write_text(text)
+        # written: now update the in-memory state (shift kept entries, keep their caches)
+        for e, shift in kept:
+            e.start += shift
+            e.end += shift
         self.text = text
         self.stamp = self._stamp()
-        self._set(entries, errors)
+        self._set([e for _, e in sorted(order, key=lambda x: x[0])], self.errors)
+
+    def check_index(self) -> bool:
+        """For tests: the incrementally maintained index equals a full re-parse."""
+        entries, errors = parse_text(self.text)
+        mine = [(e.key, e.start, e.end, e.raw) for e in self.entries]
+        return mine == [(e.key, e.start, e.end, e.raw) for e in entries]
 
     def _keys(self) -> Counter:
         return Counter(e.key for e in self.entries)
 
+    def _deletion_end(self, e: Entry) -> int:
+        end = e.end
+        while end < len(self.text) and self.text[end] in "\r\n":   # no hole left behind
+            end += 1
+        return end
+
     # ------------------------------------------------------------ mutation
     def replace_entry(self, key: str, new_raw: str | None):
         """Replace (or delete when new_raw is None) the entry with the given key."""
-        self.reload_if_changed()
-        e = self.by_key.get(key)
-        if e is None:
-            raise KeyError(key)
-        keys = self._keys()
-        keys[key] -= 1
-        if new_raw is None:
-            end = e.end
-            # swallow following blank lines so no hole is left
-            while end < len(self.text) and self.text[end] in "\r\n":
-                end += 1
-            text = self.text[:e.start] + self.text[end:]
-        else:
-            new = validate_entry(new_raw)
-            keys[new.key] += 1
-            text = self.text[:e.start] + new_raw.strip() + self.text[e.end:]
-        self._write(text, +keys)
+        self.replace_many({key: new_raw})
 
     def replace_many(self, new_raws: dict[str, str | None]):
         """Replace (or with None: delete) several entries in one atomic write: {key: new raw text}."""
         self.reload_if_changed()
         keys = self._keys()
+        edits = []
         for k, raw in new_raws.items():
-            if k not in self.by_key:
+            e = self.by_key.get(k)
+            if e is None:
                 raise KeyError(k)
             keys[k] -= 1
-            if raw is not None:
+            if raw is None:
+                edits.append((e.start, self._deletion_end(e), "", None))
+            else:
                 keys[validate_entry(raw).key] += 1
-        out, pos = [], 0
-        for e in sorted((self.by_key[k] for k in new_raws), key=lambda e: e.start):
-            out.append(self.text[pos:e.start])
-            if new_raws[e.key] is None:
-                end = e.end
-                while end < len(self.text) and self.text[end] in "\r\n":
-                    end += 1
-                pos = end
-                continue
-            out.append(new_raws[e.key].strip())
-            pos = e.end
-        out.append(self.text[pos:])
-        self._write("".join(out), +keys)
+                edits.append((e.start, e.end, raw.strip(), 0))
+        self._splice(edits, +keys)
 
     def append_entry(self, raw: str) -> str:
         """Append a new entry (before a trailing JabRef @Comment if present). Returns key."""
@@ -421,17 +444,17 @@ class BibFile:
         e = validate_entry(raw)
         if e.key in self.by_key:
             raise KeyError(f"key {e.key} already exists")
-        pos = len(self.text)
         m = re.search(r"\n@Comment\{jabref-meta:[^\n]*\}\s*$", self.text)
         if m:
             pos = m.start() + 1
-            text = self.text[:pos] + raw.strip() + "\n\n" + self.text[pos:]
+            edit = (pos, pos, raw.strip() + "\n\n", 0)
         else:
             sep = "" if self.text.endswith("\n\n") else ("\n" if self.text.endswith("\n") else "\n\n")
-            text = self.text + sep + raw.strip() + "\n"
+            pos = len(self.text)
+            edit = (pos, pos, sep + raw.strip() + "\n", len(sep))
         keys = self._keys()
         keys[e.key] += 1
-        self._write(text, keys)
+        self._splice([edit], keys)
         return e.key
 
     def set_field(self, key: str, name: str, value: str | None):
@@ -439,6 +462,11 @@ class BibFile:
         self.reload_if_changed()
         e = self.by_key[key]
         self.replace_entry(key, set_field_raw(e, name, value))
+
+
+def _entry_text(body: str) -> str:
+    """The entry at the start of `body` (which may be followed by separator newlines)."""
+    return body.rstrip("\n")
 
 
 def set_field_raw(e: Entry, name: str, value: str | None) -> str:

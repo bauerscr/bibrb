@@ -47,7 +47,7 @@ downloads_dir = "~/Downloads"          # where the browser saves; /download pick
 # to the free MR Lookup (max 3 hits).
 mathscinet_ipv4 = true     # talk to MathSciNet over IPv4 (sshuttle tunnels only IPv4)
 mathscinet_cookie = ""     # set by `bibrb --mathscinet-login` (AMS remote-access pairing)
-# /uniformize recommends ISO 4 journal abbreviations; list spellings you prefer instead:
+# /journals recommends ISO 4 journal abbreviations; list spellings you prefer instead:
 # journal_names = ["Comm. Math. Phys.", "J. Phys. A"]
 """
 

@@ -1,7 +1,8 @@
 import asyncio
 
 from bibrb import lookup as L
-from bibrb.app import BibApp, Main
+from bibrb.app import BibApp
+from bibrb.ui.modes.find import FindMode
 from bibrb.config import Config
 from bibrb.core import Core
 from bibrb.pdfs import Library
@@ -79,7 +80,7 @@ def test_find_ui(tmp_path, monkeypatch):
     make_lib(tmp_path)
     (tmp_path / "papers.bib").write_text(BIB)
     core = Core(Config(library=str(tmp_path), folders=["papers"]))
-    monkeypatch.setattr(Main, "_get_finder", lambda self: finder(tmp_path))
+    monkeypatch.setattr(FindMode, "_get_finder", lambda self: finder(tmp_path))
 
     async def main():
         app = BibApp(core)
@@ -141,7 +142,7 @@ def test_find_selected_pending_is_looked_up_now(tmp_path, monkeypatch):
     def get_finder(self):
         calls["n"] += 1
         return bg if calls["n"] == 1 else f      # first call: background worker; then: priority lookup
-    monkeypatch.setattr(Main, "_get_finder", get_finder)
+    monkeypatch.setattr(FindMode, "_get_finder", get_finder)
 
     async def main():
         app = BibApp(core)
@@ -166,7 +167,7 @@ def test_no_match_offers_search_and_returns_to_find(tmp_path, monkeypatch):
     make_lib(tmp_path)
     (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=["papers"]))
-    monkeypatch.setattr(Main, "_get_finder", lambda self: finder(tmp_path))
+    monkeypatch.setattr(FindMode, "_get_finder", lambda self: finder(tmp_path))
     found = Hit("mathscinet", "MR5", "Nothing to see here", ["Smith, John"], "2001", mrnumber="5",
                 bibtex="@Article{MR5,\n  author = {Smith, John},\n  title = {Nothing to see here},\n}")
     queries = []
@@ -225,7 +226,7 @@ def test_find_cursor_stays_when_results_arrive(tmp_path, monkeypatch):
     def slow_mr(q):
         release.wait(10)
         return []
-    monkeypatch.setattr(Main, "_get_finder", lambda self: L.Finder(lambda q: [], slow_mr, cache_path="",
+    monkeypatch.setattr(FindMode, "_get_finder", lambda self: L.Finder(lambda q: [], slow_mr, cache_path="",
                         arxiv_rate=L.RateLimit(0), mr_rate=L.RateLimit(0), read_text=lambda p: ""))
 
     async def main():
@@ -255,7 +256,7 @@ def test_find_without_words_looks_nothing_up(tmp_path, monkeypatch):
     (tmp_path / "papers.bib").write_text("@Misc{Z,\n  title = {Unrelated},\n}\n")
     core = Core(Config(library=str(tmp_path), folders=["papers"]))
     calls = []
-    monkeypatch.setattr(Main, "_get_finder", lambda self: L.Finder(lambda q: (calls.append(q), [])[1],
+    monkeypatch.setattr(FindMode, "_get_finder", lambda self: L.Finder(lambda q: (calls.append(q), [])[1],
                         lambda q: (calls.append(q), [])[1], cache_path="", arxiv_rate=L.RateLimit(0),
                         mr_rate=L.RateLimit(0), read_text=lambda p: ""))
 
@@ -282,7 +283,7 @@ def test_find_link_moves_to_next_document(tmp_path, monkeypatch):
         i = int(d.name[6])
         return L.Proposal(d, "add", Hit("mathscinet", f"MR{i}", f"Title number {i}", [f"Author{i}, A."], "2000",
                                         mrnumber=str(i)), 100.0)
-    monkeypatch.setattr(Main, "_get_finder", lambda self: type("F", (), {
+    monkeypatch.setattr(FindMode, "_get_finder", lambda self: type("F", (), {
         "lookup": lambda s, d, refresh=False: proposal_for(d), "cached": lambda s, d: None,
         "save": lambda s: None})())
 

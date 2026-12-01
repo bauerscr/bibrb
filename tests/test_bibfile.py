@@ -142,3 +142,33 @@ def test_symlinked_bib_file_stays_a_link(tmp_path):
     b = BibFile(str(link))
     b.set_field("MR1", "year", "1984")
     assert link.is_symlink() and "1984" in real.read_text()
+
+
+@pytest.mark.skipif(not os.path.exists(REAL), reason="no real bib")
+def test_incremental_index_equals_full_reparse(tmp_path):
+    """Random edits, deletions, additions and multi-entry changes on a copy of the real file:
+    after every write the incremental index must equal a full re-parse (and the file on disk)."""
+    import random
+    p = tmp_path / "papers.bib"
+    shutil.copy(REAL, p)
+    b = BibFile(str(p))
+    rnd = random.Random(1)
+    for step in range(60):
+        keys = [e.key for e in b.entries]
+        k = rnd.choice(keys)
+        op = step % 4
+        if op == 0:
+            b.set_field(k, "groups", f"G{step}")
+        elif op == 1:
+            b.set_field(k, "note", None) if "note" in b.by_key[k].fields else b.set_field(k, "zz", "x")
+        elif op == 2:
+            b.append_entry(f"@Misc{{new{step},\n  title = {{New {step}}},\n}}")
+        else:
+            a, c = rnd.sample(keys, 2)
+            b.replace_many({a: None, c: b.by_key[c].raw.replace("}", "} ", 0) + ""})
+        assert b.check_index(), f"index drift after step {step} (op {op})"
+        assert p.read_text() == b.text
+    e = b.entries[5]
+    _ = e.haystack                                  # cache filled …
+    b.set_field(b.entries[-1].key, "groups", "late")
+    assert b.by_key[e.key] is e and "hay" in e._cache    # … and kept for untouched entries

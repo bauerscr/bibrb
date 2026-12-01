@@ -76,3 +76,67 @@ struct BibEntry: Decodable, Identifiable, Hashable {
 
     var hasFile: Bool { !files.isEmpty }
 }
+
+/// What the sidebar shows.
+enum Shelf: Hashable {
+    case all, withPDF, recent
+    case folder(String)
+    case group(String)
+
+    var title: String {
+        switch self {
+        case .all: return "All papers"
+        case .withPDF: return "With PDF"
+        case .recent: return "Recently opened"
+        case .folder(let f): return f
+        case .group(let g): return g
+        }
+    }
+}
+
+/// A filter shown as a token in the search field (an author, a journal, "with PDF").
+struct FilterToken: Identifiable, Hashable {
+    enum Kind: String { case author, journal, pdf }
+    let kind: Kind
+    let value: String
+    var id: String { kind.rawValue + "|" + value }
+
+    static func author(_ name: String) -> FilterToken { FilterToken(kind: .author, value: lastName(name)) }
+    static let withPDF = FilterToken(kind: .pdf, value: "")
+
+    var label: String {
+        switch kind {
+        case .author, .journal: return value
+        case .pdf: return "with PDF"
+        }
+    }
+
+    var icon: String {
+        switch kind {
+        case .author: return "person"
+        case .journal: return "books.vertical"
+        case .pdf: return "doc.fill"
+        }
+    }
+
+    func matches(_ e: BibEntry) -> Bool {
+        switch kind {
+        case .author: return e.names.contains(" " + authorToken(value))
+        case .journal: return normalize(e.journal) == normalize(value)
+        case .pdf: return e.hasFile
+        }
+    }
+}
+
+/// A name with a count (sidebar folders and groups, journals, authors).
+struct NamedCount: Identifiable {
+    let name: String
+    let count: Int
+    var id: String { name }
+}
+
+/// "Bauerschmidt, Roland" → "Bauerschmidt"; "Roland Bauerschmidt" → "Bauerschmidt".
+func lastName(_ name: String) -> String {
+    if let comma = name.firstIndex(of: ",") { return String(name[..<comma]).trimmingCharacters(in: .whitespaces) }
+    return name.split(separator: " ").last.map(String.init) ?? name
+}
