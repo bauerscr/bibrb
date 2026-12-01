@@ -64,7 +64,7 @@ struct LibraryView: View {
         }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .navigationTitle("\((store.shelf ?? .all).title) · \(results.count)")
+        .navigationTitle("\((store.shelf ?? .all).title) · \(results.count)\(store.onlyWithPDF ? " with PDF" : "")")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
     }
@@ -128,7 +128,7 @@ struct LibraryView: View {
                     ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Section("Filter") {
-                    Button { store.addToken(.withPDF) } label: { Label("Only with PDF", systemImage: "doc.fill") }
+                    Toggle(isOn: $store.onlyWithPDF) { Label("Only with PDF", systemImage: "doc.fill") }
                     Button {
                         let y = Calendar.current.component(.year, from: Date())
                         addFilter("y:\(y - 1)-")
@@ -144,7 +144,8 @@ struct LibraryView: View {
                     Button { choosingFolder = true } label: { Label("Choose library folder…", systemImage: "folder") }
                 }
             } label: {
-                Label("Sort and filter", systemImage: "line.3.horizontal.decrease.circle")
+                Label("Sort and filter", systemImage: store.onlyWithPDF ? "line.3.horizontal.decrease.circle.fill"
+                                                                        : "line.3.horizontal.decrease.circle")
             }
         }
     }
@@ -169,9 +170,13 @@ struct Sidebar: View {
     var body: some View {
         List(selection: $store.shelf) {
             Section {
-                row(.all, icon: "books.vertical", count: store.index?.count)
-                row(.withPDF, icon: "doc.fill")
+                row(.all, icon: "books.vertical", count: store.total)
                 row(.recent, icon: "clock")
+            }
+            Section {
+                Toggle(isOn: $store.onlyWithPDF) {
+                    Label("Only with PDF", systemImage: "doc.fill")
+                }
             }
             if !store.folders.isEmpty {
                 Section("Folders") {

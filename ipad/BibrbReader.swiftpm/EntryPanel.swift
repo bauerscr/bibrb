@@ -13,7 +13,7 @@ struct EntryPanel: View {
     @State private var copied: String? = nil
     @GestureState(resetTransaction: Transaction(animation: .snappy)) private var drag: CGFloat = 0
 
-    private var baseHeight: CGFloat { available * (expanded ? 0.85 : 0.42) }
+    private var baseHeight: CGFloat { available * (expanded ? 0.85 : 0.28) }
     private var height: CGFloat { min(available * 0.92, max(90, baseHeight - drag)) }
 
     var body: some View {
@@ -44,10 +44,10 @@ struct EntryPanel: View {
                     .updating($drag) { v, state, _ in state = v.translation.height }
                     .onEnded { v in
                         let end = baseHeight - v.predictedEndTranslation.height
-                        if end < available * 0.22 {
+                        if end < available * 0.15 {
                             close()
                         } else {
-                            withAnimation(.snappy) { expanded = end > available * 0.62 }
+                            withAnimation(.snappy) { expanded = end > available * 0.55 }
                         }
                     }
             )

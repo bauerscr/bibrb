@@ -23,13 +23,15 @@ When updating the app, delete the old `BibrbReader.swiftpm` before unzipping the
 Files creates `BibrbReader.swiftpm 2` and the shortcut keeps pointing to the old copy.
 
 ## Using it
-* **Sidebar**: all papers, papers with a PDF, recently opened, the folders (papers, books, RB) and your
-  groups. In portrait it slides in from the left edge.
+* **Sidebar**: all papers, recently opened, the folders (papers, books, RB) and your groups.
+  In portrait it slides in from the left edge. **Only with PDF** (sidebar switch, also in the ⏷ menu)
+  stays on while you switch between them, and is remembered; the counts then count only papers with
+  a document.
 * **Search field**: all words must match (accents and case ignored), like the terminal app.
   Typing an author or journal name suggests it as a filter token (a chip in the field); tapping an
   author in the panel shows that author's papers. Text filters still work: `au:name`, `y:2020`,
   `y:2015-2020`, `y:2020-`, `y:-1990`, `j:journal words`, `+pdf` / `-pdf`.
-  The ⏷ menu sorts (relevance/recent, author, year), adds filters (with PDF, recent years, journals),
+  The ⏷ menu sorts (relevance/recent, author, year), filters (only with PDF, recent years, journals),
   reloads the index and changes the folder.
 * **List**: tap a paper to show its information in the panel at the bottom. Drag the panel's grabber up
   to enlarge it, down to shrink or close it (or tap ✕ / Esc). Swipe right to open the document, left

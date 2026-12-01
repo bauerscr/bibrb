@@ -11,14 +11,19 @@ final class LibraryStore: ObservableObject {
     @Published var query = ""
     @Published var sort: SortOrder = .relevance
     @Published var shelf: Shelf? = .all
+    /// Only entries with a document: a filter that stays on while you change shelves.
+    @Published var onlyWithPDF: Bool = UserDefaults.standard.bool(forKey: "onlyWithPDF") {
+        didSet { UserDefaults.standard.set(onlyWithPDF, forKey: "onlyWithPDF") }
+    }
     @Published var tokens: [FilterToken] = []
     @Published var previewURL: URL? = nil              // shown with Quick Look
     @Published private(set) var recents: [String] = UserDefaults.standard.stringArray(forKey: "recentKeys") ?? []
 
     // derived from the index when it is loaded
     private(set) var byKey: [String: BibEntry] = [:]
-    private(set) var folders: [NamedCount] = []
-    private(set) var groups: [NamedCount] = []
+    private var folderCounts: [NamedCount] = [], folderCountsPDF: [NamedCount] = []
+    private var groupCounts: [NamedCount] = [], groupCountsPDF: [NamedCount] = []
+    private var totalPDF = 0
     private var journalCounts: [NamedCount] = []
     private var authorCounts: [(token: String, name: String, count: Int)] = []
 
@@ -33,12 +38,11 @@ final class LibraryStore: ObservableObject {
 
     var results: [BibEntry] {
         guard let index else { return [] }
-        var pool = index.entries
+        var pool = onlyWithPDF ? index.entries.filter { $0.hasFile } : index.entries
         let current = shelf ?? .all
         var recentPos: [String: Int] = [:]
         switch current {
         case .all: break
-        case .withPDF: pool = pool.filter { $0.hasFile }
         case .recent:
             recentPos = Dictionary(recents.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             pool = pool.filter { recentPos[$0.key] != nil }
@@ -54,6 +58,11 @@ final class LibraryStore: ObservableObject {
         }
         return res
     }
+
+    /// Sidebar counts (counting only entries with a document while that filter is on).
+    var folders: [NamedCount] { onlyWithPDF ? folderCountsPDF : folderCounts }
+    var groups: [NamedCount] { onlyWithPDF ? groupCountsPDF : groupCounts }
+    var total: Int? { index.map { onlyWithPDF ? totalPDF : $0.count } }
 
     var topJournals: [String] {
         journalCounts.prefix(40).map { $0.name }
@@ -81,13 +90,17 @@ final class LibraryStore: ObservableObject {
 
     private func rebuildDerived(_ idx: LibraryIndex) {
         byKey = Dictionary(idx.entries.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        var f: [String: Int] = [:], g: [String: Int] = [:]
+        var f: [String: Int] = [:], g: [String: Int] = [:], fp: [String: Int] = [:], gp: [String: Int] = [:]
         var a: [String: (name: String, count: Int)] = [:]
         for e in idx.entries {
             for top in Set(e.files.compactMap { $0.contains("/") ? String($0.split(separator: "/")[0]) : nil }) {
                 f[top, default: 0] += 1
+                if e.hasFile { fp[top, default: 0] += 1 }
             }
-            for grp in e.groups { g[grp, default: 0] += 1 }
+            for grp in e.groups {
+                g[grp, default: 0] += 1
+                if e.hasFile { gp[grp, default: 0] += 1 }
+            }
             for name in (e.authors.isEmpty ? e.editors : e.authors) {
                 let last = lastName(name)
                 let tok = authorToken(last)
@@ -95,8 +108,12 @@ final class LibraryStore: ObservableObject {
             }
         }
         let byCount: (NamedCount, NamedCount) -> Bool = { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
-        folders = f.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
-        groups = g.map { NamedCount(name: $0.key, count: $0.value) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let byName: (NamedCount, NamedCount) -> Bool = { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        folderCounts = f.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
+        folderCountsPDF = folderCounts.map { NamedCount(name: $0.name, count: fp[$0.name] ?? 0) }
+        groupCounts = g.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byName)
+        groupCountsPDF = groupCounts.map { NamedCount(name: $0.name, count: gp[$0.name] ?? 0) }
+        totalPDF = idx.entries.filter { $0.hasFile }.count
         journalCounts = idx.journals.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
         authorCounts = a.map { (token: $0.key, name: $0.value.name, count: $0.value.count) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
