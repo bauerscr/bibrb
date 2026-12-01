@@ -52,6 +52,18 @@ def test_index_contents(tmp_path):
     assert b["authors"] == ["Müller, Stefan"] and b["status"] == "none"
 
 
+def test_web_links_in_file_field_are_not_files(tmp_path):
+    bib = BIB.replace("@Book{B,", "@Misc{W,\n  title = {Web},\n"
+                      "  file = {online:http\\://arxiv.org/pdf/1701.09064v2:PDF;:papers/BBD--Kawasaki.pdf:PDF},\n}\n\n@Book{B,")
+    c = make(tmp_path)
+    (tmp_path / "papers.bib").write_text(bib)
+    c.reload_if_changed()
+    c.export()
+    d = json.loads((tmp_path / ".bibrb" / "index.json").read_text())
+    w = next(e for e in d["entries"] if e["key"] == "W")
+    assert w["files"] == ["papers/BBD--Kawasaki.pdf"] and w["url"] == "http://arxiv.org/pdf/1701.09064v2"
+
+
 def test_index_can_be_switched_off(tmp_path):
     c = make(tmp_path, index_file="")
     code, msg = c.export()

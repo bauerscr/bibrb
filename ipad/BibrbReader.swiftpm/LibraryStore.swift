@@ -109,7 +109,9 @@ final class LibraryStore: ObservableObject {
         }
         let byCount: (NamedCount, NamedCount) -> Bool = { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
         let byName: (NamedCount, NamedCount) -> Bool = { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        folderCounts = f.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
+        // only real folders of the library (not "http:" from web links, or broken paths)
+        folderCounts = f.filter { !$0.key.contains(":") && folderExists($0.key) }
+            .map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
         folderCountsPDF = folderCounts.map { NamedCount(name: $0.name, count: fp[$0.name] ?? 0) }
         groupCounts = g.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byName)
         groupCountsPDF = groupCounts.map { NamedCount(name: $0.name, count: gp[$0.name] ?? 0) }
@@ -182,6 +184,12 @@ final class LibraryStore: ObservableObject {
 
     func fileURL(_ relative: String) -> URL? {
         folder?.appendingPathComponent(relative)
+    }
+
+    func folderExists(_ relative: String) -> Bool {
+        guard let url = fileURL(relative) else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
     func fileExists(_ relative: String) -> Bool {

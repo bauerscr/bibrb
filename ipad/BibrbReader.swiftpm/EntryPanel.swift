@@ -192,6 +192,10 @@ struct EntryPanel: View {
         if !entry.mr.isEmpty, let u = URL(string: "https://mathscinet.ams.org/mathscinet/article?mr=\(entry.mr)") {
             out.append(WebLink(label: "MR\(entry.mr)", url: u))
         }
+        if entry.arxiv.isEmpty && entry.doi.isEmpty, !entry.url.isEmpty, let u = URL(string: entry.url),
+           u.scheme == "http" || u.scheme == "https" {
+            out.append(WebLink(label: u.host ?? "Web page", url: u))
+        }
         return out
     }
 

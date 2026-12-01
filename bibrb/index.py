@@ -18,6 +18,7 @@ from . import latex
 from .filters import journal_counts, journal_of
 
 VERSION = 1
+URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 
 
 def _words(s: str) -> str:
@@ -28,7 +29,9 @@ def _words(s: str) -> str:
 def build(core) -> dict:
     entries = []
     for e in core.bib.entries:
-        files = [core.lib.relpath(f) for f in e.files]
+        # JabRef's file field can also hold web links: those are not documents on disk
+        links = [f for f in e.files if URL_RE.match(f)]
+        files = [core.lib.relpath(f) for f in e.files if not URL_RE.match(f)]
         entries.append({
             "key": e.key,
             "type": e.type,
@@ -45,7 +48,7 @@ def build(core) -> dict:
             "doi": core.entry_doi(e),
             "arxiv": e.arxiv_id,
             "mr": e.mrnumber,
-            "url": e.get("url"),
+            "url": e.get("url") or (links[0] if links else ""),
             "groups": [g.strip() for g in re.split(r"[,;]", e.get("groups")) if g.strip()],
             "files": files,
             "status": core.status.get(e.key, "none"),
