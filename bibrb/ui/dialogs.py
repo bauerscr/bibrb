@@ -79,10 +79,13 @@ class Picker(ModalScreen):
                 Binding("pagedown", "move(10)", show=False, priority=True),
                 Binding("ctrl+o", "open", show=False, priority=True)]
 
-    def __init__(self, title: str, subtitle, initial, filter_fn, render_fn, open_fn=None):
+    def __init__(self, title: str, subtitle, initial, filter_fn, render_fn, open_fn=None, start_fn=None,
+                 hint: str = "⏎ choose · ^o open · esc cancel"):
         super().__init__()
         self.title_, self.subtitle = title, subtitle
         self.initial, self.filter_fn, self.render_fn, self.open_fn = initial, filter_fn, render_fn, open_fn
+        self.start_fn = start_fn            # items -> index of the row the cursor starts on
+        self.hint = hint
         self.items: list = []
 
     def compose(self) -> ComposeResult:
@@ -94,7 +97,7 @@ class Picker(ModalScreen):
                 yield Input(placeholder="type to search all", id="pick-input")
             yield VList(self.render_fn, id="pick-list", cursor_style="on #333333",
                         empty="nothing found")
-            yield Static(Text("⏎ choose · ^o open · esc cancel", style=MUTED), id="dlg-hint")
+            yield Static(Text(self.hint, style=MUTED), id="dlg-hint")
 
     def on_mount(self):
         self.show(self.initial)
@@ -102,7 +105,7 @@ class Picker(ModalScreen):
 
     def show(self, items):
         self.items = list(items)
-        self.query_one(VList).set_items(self.items)
+        self.query_one(VList).set_items(self.items, self.start_fn(self.items) if self.start_fn else 0)
 
     @on(Input.Changed)
     def _changed(self, ev: Input.Changed):

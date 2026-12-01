@@ -38,6 +38,7 @@ COMMANDS = [
     Command("arxivids", "[words]", "find missing arXiv ids (eprint) for entries: MathSciNet, then arXiv", ("eprints",)),
     Command("unlink", "", "remove the file field of the selected entry"),
     Command("duplicates", "", "find duplicate entries and merge them", ("dups",)),
+    Command("mismatches", "[words]", "linked PDFs that seem to be a different paper (checks the PDF's first pages)"),
     Command("all", "[score]", "accept all suggestions of the current review list (asks first)", ("acceptall",)),
     Command("export", "", "write all.bib for LaTeX (export_file) and the iPad index (index_file)"),
     Command("reload", "", "re-read papers.bib and rescan document folders  ^r"),
@@ -66,6 +67,7 @@ MODE_LABEL = {
     "dups": "duplicates",
     "eprints": "arXiv ids",
     "versions": "updates",
+    "mismatches": "mismatches",
     "publish": "published",
     "cmd": "",
 }
@@ -80,5 +82,6 @@ PLACEHOLDER = {
     "dups": "Filter duplicates",
     "eprints": "Filter entries",
     "versions": "Filter entries",
+    "mismatches": "Filter entries",
     "publish": "Filter entries",
 }

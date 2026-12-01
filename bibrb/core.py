@@ -281,6 +281,18 @@ class Core:
             self.log += [("add arXiv id to", k) for k in new_raws]
         return len(new_raws)
 
+    def linked_documents(self) -> list[tuple[Entry, DocFile]]:
+        """(entry, document) for every linked file that exists in the library (not web links)."""
+        out = []
+        for e in self.bib.entries:
+            for f in e.files:
+                if "://" in f:
+                    continue
+                d = self.lib.by_rel.get(self.lib.relpath(f))
+                if d is not None:
+                    out.append((e, d))
+        return out
+
     def arxiv_pdfs(self) -> list[tuple[Entry, str]]:
         """Entries with an arXiv id and an existing linked file: (entry, absolute path)."""
         out = []

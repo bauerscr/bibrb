@@ -30,7 +30,7 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | ^g | groups of the selected entry: ⏎ adds / removes a group, typing a new name creates one; reopens after each change, Esc closes (also `/groups`) |
 | ^d | download the PDF of the selected entry (DOI, else arXiv; see below) |
 | ^p | arXiv preprint: look for the published version on MathSciNet (see below) |
-| del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/autolink`, `/arxivids`, `/published`, `/updates`; its PDF can go to the trash), one entry of a duplicate group (`/duplicates`), or the document itself, moved to the trash (`/unlinked`, `/identify`). While editing text, Del deletes the character after the cursor as usual |
+| del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/autolink`, `/arxivids`, `/published`, `/updates`, `/mismatches`; its PDF can go to the trash), one entry of a duplicate group (`/duplicates`), or the document itself, moved to the trash (`/unlinked`, `/identify`). While editing text, Del deletes the character after the cursor as usual |
 | ^r | reload `papers.bib` and rescan the folders |
 | esc | clear the prompt / back to the library |
 | ^c ^c | quit |
@@ -60,7 +60,7 @@ The old command names (`/find`, `/files`, `/match`, `/eprints`, `/versions`, `/u
 |---|---|
 | `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id), newest first, up to 100 results. With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
 | `/mr <query>` | search MathSciNet (`au:name ti:words y:2020`, or `MR1234567`). |
-| `/unlinked` | documents not linked to any entry. ⏎ links one to an entry; `/arxiv` or `/mr` searches online using the file name, and the new entry is linked to that file. |
+| `/unlinked` | documents not linked to any entry. ⏎ on one lists the best matching entries (type to search all) and, at the top, **Search MathSciNet** / **Search arXiv** with a query from the file name; the entry you then add is linked to that file, and you are back in the list at the next document (Esc also returns here). The cursor starts on the best entry if it matches well, else on the MathSciNet search. |
 | `/identify [words]` | look up BibTeX online for unlinked documents (see below) |
 | `/autolink` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/all 95` accepts everything scoring ≥ 95. |
 | `/journals` | unify spellings of journal names (see below). `/journals all` applies every recommendation after one confirmation. |
@@ -69,6 +69,7 @@ The old command names (`/find`, `/files`, `/match`, `/eprints`, `/versions`, `/u
 | `/unlink` | remove the file link of the selected entry (asks first) |
 | `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
 | `/duplicates` | find duplicate entries and merge them (see below) |
+| `/mismatches [words]` | linked PDFs that seem to be a different paper than their entry (see below) |
 | `/published [words]` | find published versions of arXiv preprints and replace them (see below) |
 | `/updates [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
 | `/arxivids [words]` | find missing arXiv ids and add them as `eprint` (see below) |
@@ -160,6 +161,21 @@ When duplicates are merged, the arXiv id of a merged preprint is kept in the sam
 entry gets the file, groups, keywords, DOI/URL and arXiv info the others have; the others are deleted, in
 one write. ^s marks a group as "not duplicates"; `/all` merges all ■ groups with the recommended
 choice after one confirmation. Deleted keys disappear: update `\cite` commands that use them.
+
+### Mismatches
+`/mismatches` reads the first pages of every linked PDF (two for papers, eight for books, whose first
+pages are often the series' cover; about 10 s in the background) and lists those that seem to be a
+different paper:
+* ✗ the arXiv stamp in the PDF's margin is another arXiv number than the entry's;
+* ? neither the title nor most of the authors appear on the first pages.
+
+When the PDF clearly is another entry of the library (same arXiv id, or nearly all title words on the
+page), that entry is shown (→ key). The preview shows the beginning of the PDF next to the entry.
+⏎ offers: move the PDF to that entry (link it there, unlink it here), link another document (^l),
+unlink it, open it, or **not a mismatch**, which is remembered (`~/.cache/bibrb/mismatches-ok.json`)
+so it is not reported again. ^o opens the PDF, ^s skips, del deletes the entry. PDFs without usable text
+(scans, broken fonts) cannot be checked; the count is shown at the end.
+`/mismatches <words>` checks only the entries matching the words.
 
 ### Keys and duplicates
 * arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and `archiveprefix`;
@@ -301,11 +317,11 @@ Code layout:
 
 - `bibrb/bibfile.py`: the BibTeX file: a text-preserving parser and checked, atomic, incremental writes.
 - `bibrb/core.py`: everything that changes the library (one writer at a time), no UI.
-- `bibrb/pdfs.py`, `lookup.py`, `duplicates.py`, `journals.py`, `eprints.py`, `publish.py`,
+- `bibrb/pdfs.py`, `lookup.py`, `duplicates.py`, `mismatches.py`, `journals.py`, `eprints.py`, `publish.py`,
   `versions.py`, `sources/`: matching, online lookups and the logic behind each list.
 - `bibrb/app.py`: the main screen: layout, prompt and commands, the library list, online search,
   adding, linking, downloading, editing, git and export.
-- `bibrb/ui/modes/`: one class per review list (`/identify`, `/unlinked`, `/autolink`, `/duplicates`,
+- `bibrb/ui/modes/`: one class per review list (`/identify`, `/unlinked`, `/autolink`, `/duplicates`, `/mismatches`,
   `/journals`, `/arxivids`, `/published`, `/updates`). `base.py` describes the interface:
   the rows, how a row and its preview look, and what ⏎, ^s, ^o and /all do.
 - `bibrb/ui/style.py`, `commands.py`, `dialogs.py`: colours, the command list, dialogs.

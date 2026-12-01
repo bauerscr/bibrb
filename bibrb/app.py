@@ -45,6 +45,8 @@ from .ui.modes.dups import DupsMode
 from .ui.modes.publish import PublishMode
 from .ui.modes.eprints import EprintsMode
 from .ui.modes.versions import VersionsMode
+from .ui.modes.mismatches import MismatchesMode
+from .mismatches import Mismatch
 from .ui.style import (BLUE, CORAL, GREEN, MUTED, RED, SPINNER, THEME, YELLOW, _ellip, bib_highlight,
                        open_external)
 
@@ -109,6 +111,7 @@ class Main(Screen):
         self.modes["publish"] = PublishMode(self)
         self.modes["eprints"] = EprintsMode(self)
         self.modes["versions"] = VersionsMode(self)
+        self.modes["mismatches"] = MismatchesMode(self)
         self.mode = "library"
         self.items: list = []
         self.total = 0
@@ -262,6 +265,8 @@ class Main(Screen):
             self.saved_input[self.mode] = self.input.value
         if mode not in ("arxiv", "mr"):
             self.pending_file = None
+            if mode != "files":
+                self.modes["files"].came_from = None
         self.mode = mode
         chip = self.query_one("#chip", Static)
         m = self.modes.get(mode)
@@ -286,6 +291,8 @@ class Main(Screen):
             return ("f", x.rel)
         if isinstance(x, (ep.EprintProposal, pub.PublishProposal, vers.VersionCheck)):
             return (type(x).__name__, x.key)
+        if isinstance(x, Mismatch):
+            return ("mm", x.id)
         if isinstance(x, DupGroup):
             return ("d", tuple(x.keys))
         if isinstance(x, JGroup):
@@ -559,6 +566,8 @@ class Main(Screen):
                 self.refresh_list()
         elif self.mode in ("arxiv", "mr") and self._from_find:
             self.modes["find"]._back_to_find()
+        elif self.mode in ("arxiv", "mr") and self.modes["files"].came_from is not None:
+            self.modes["files"].back()
         elif self.mode != "library":
             self.set_mode("library")
         elif self.filter.active or self.sort is not None:
@@ -615,6 +624,8 @@ class Main(Screen):
             self.modes["publish"].start_publish(arg)
         elif n == "updates":
             self.modes["versions"].start_versions(arg)
+        elif n == "mismatches":
+            self.modes["mismatches"].start(arg)
         elif n == "arxivids":
             self.modes["eprints"].start_eprints(arg)
         elif n == "download":
@@ -898,6 +909,8 @@ class Main(Screen):
             return x
         if isinstance(x, tuple):
             return x[0]
+        if isinstance(x, Mismatch):
+            return self.core.bib.by_key.get(x.key)
         return None
 
     def action_open(self):
@@ -1319,7 +1332,7 @@ class Main(Screen):
             self.delete_selected(x)
         elif isinstance(x, tuple) and x and isinstance(x[0], Entry):
             self.delete_selected(x[0])
-        elif isinstance(x, (ep.EprintProposal, pub.PublishProposal, vers.VersionCheck)) and x.key in by:
+        elif isinstance(x, (ep.EprintProposal, pub.PublishProposal, vers.VersionCheck, Mismatch)) and x.key in by:
             self.delete_selected(by[x.key])
 
     def delete_from_group(self, g: DupGroup):
@@ -1471,6 +1484,9 @@ class Main(Screen):
             elif isinstance(sel, DocFile):
                 arg = Core.query_for_file(sel, source)
         pending = sel if isinstance(sel, DocFile) else None
+        # started from /unlinked: come back there afterwards
+        self.modes["files"].came_from = ((pending.rel, self.results.cursor or 0)
+                                         if pending is not None and self.mode == "files" else None)
         self.set_mode(source, arg)
         self.pending_file = pending
         self.update_hints()
@@ -1594,6 +1610,9 @@ class Main(Screen):
         if self._find_current is not None and self.mode == "find":
             self.modes["find"]._drop_proposal(self._find_current)
             self._find_current = None
+            return
+        if self.modes["files"].came_from is not None and self.mode in ("arxiv", "mr"):
+            self.modes["files"].back()
             return
         self.saved_input["library"] = key
         self.set_mode("library", key)
