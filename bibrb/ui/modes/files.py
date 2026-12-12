@@ -1,4 +1,4 @@
-"""The /unlinked list (see base.py for the interface)."""
+"""The /check unlinked list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ class SearchRow:
 
 
 class FilesMode(Mode):
-    """/unlinked: documents in the library that no entry links."""
+    """/check unlinked: documents in the library that no entry links."""
     name = "files"
     label = "unlinked"
     placeholder = "Filter documents"
-    hints = "⏎ link to an entry or search MathSciNet / arXiv · ^o open · esc back"
+    hints = "⏎ link to an entry or search MathSciNet / arXiv · ^o open · del to the trash · esc back"
     item_types = (DocFile,)
 
     def __init__(self, main):

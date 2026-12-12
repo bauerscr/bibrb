@@ -35,9 +35,10 @@ class VList(Widget):
             return self.vlist
 
     def __init__(self, render_fn: Callable[[Any, int], Text], *, cursor_style: str = "on #2b2b2b",
-                 empty: Text | str = "", **kw):
+                 empty: Text | str = "", selectable: Callable[[Any], bool] | None = None, **kw):
         super().__init__(**kw)
         self.render_fn = render_fn
+        self.selectable = selectable or (lambda x: True)     # e.g. headings are not
         self.cursor_style = cursor_style
         self.empty = empty
         self.items: list = []
@@ -48,7 +49,7 @@ class VList(Widget):
     def set_items(self, items: list, cursor: int = 0, top: int = 0):
         """Replace the items; `top` keeps the scroll position (the cursor is kept visible)."""
         self.items = list(items)
-        self._cursor = max(0, min(cursor, len(self.items) - 1)) if self.items else 0
+        self._cursor = self._nearest(max(0, min(cursor, len(self.items) - 1)), 1) if self.items else 0
         self.top = max(0, top)
         self._scroll_to_cursor()
         self.refresh()
@@ -62,7 +63,7 @@ class VList(Widget):
     def cursor(self, i: int):
         if not self.items:
             return
-        i = max(0, min(i, len(self.items) - 1))
+        i = self._nearest(max(0, min(i, len(self.items) - 1)), 1 if i >= self._cursor else -1)
         if i != self._cursor:
             self._cursor = i
             self._scroll_to_cursor()
@@ -76,6 +77,16 @@ class VList(Widget):
     def move(self, d: int):
         self.cursor = self._cursor + d
 
+    def _nearest(self, i: int, d: int) -> int:
+        """Row i, or the next selectable one in direction d (else the other way)."""
+        for step in (d, -d):
+            j = i
+            while 0 <= j < len(self.items):
+                if self.selectable(self.items[j]):
+                    return j
+                j += step
+        return i
+
     def set_empty(self, empty):
         self.empty = empty
         if not self.items:
@@ -86,6 +97,8 @@ class VList(Widget):
         h = max(1, self.size.height or 20)
         if self._cursor < self.top:
             self.top = self._cursor
+            if self._cursor > 0 and not self.selectable(self.items[self._cursor - 1]):
+                self.top = self._cursor - 1                  # show the heading above
         elif self._cursor >= self.top + h:
             self.top = self._cursor - h + 1
         self.top = max(0, min(self.top, max(0, len(self.items) - h)))

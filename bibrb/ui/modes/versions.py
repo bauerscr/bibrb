@@ -1,4 +1,4 @@
-"""The /updates list (see base.py for the interface)."""
+"""The /check updates list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .base import ReviewMode, background
 
 
 class VersionsMode(ReviewMode):
-    """/updates: linked arXiv PDFs with a newer arXiv version."""
+    """/check updates: linked arXiv PDFs with a newer arXiv version."""
     name = "versions"
     label = "updates"
     placeholder = "Filter entries"

@@ -1,4 +1,4 @@
-"""The /identify list (see base.py for the interface)."""
+"""The /check identify list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .base import Mode, background
 
 
 class FindMode(Mode):
-    """/identify: look up unlinked documents on MathSciNet / arXiv and add or link them."""
+    """/check identify: look up unlinked documents on MathSciNet / arXiv and add or link them."""
     name = "find"
     label = "identify"
     placeholder = "Filter documents"
@@ -76,7 +76,7 @@ class FindMode(Mode):
         self.proposals: list = []
         self._finder = None
         self._find_current = None
-        self._from_find = False               # an /mr or /arxiv search started from a /identify row
+        self._from_find = False               # an /mr or /arxiv search started from a /check identify row
 
     def _get_finder(self) -> Finder:
         if self._finder is None:
@@ -86,7 +86,7 @@ class FindMode(Mode):
         return self._finder
 
     def start_find(self, arg: str = ""):
-        """/identify: list the unlinked documents; ⏎ looks one up.  /identify <words>: look up all unlinked
+        """/check identify: list the unlinked documents; ⏎ looks one up.  /check identify <words>: look up all unlinked
         documents whose path contains the words, in the background ('papers', 'books', 'inbox' =
         loose files in the library root; 'refresh' ignores cached results)."""
         words = arg.split()
@@ -111,8 +111,8 @@ class FindMode(Mode):
                     if p.status != "pending":
                         self._classify(p)
                 self.main.refresh_list()
-            self.main.notify(f"{len(files)} unlinked documents · ⏎ looks one up · /identify <words> looks up all "
-                        "matching ones (e.g. /identify papers, /identify books, /identify inbox)", title="find", timeout=8)
+            self.main.notify(f"{len(files)} unlinked documents · ⏎ looks one up · /check identify <words> looks up all "
+                        "matching ones (e.g. /check identify papers, /check identify books, /check identify inbox)", title="find", timeout=8)
             return
         self.main.busy_msg = f"Looking up 0/{len(files)} documents…"
         self._find_worker(list(self.proposals), refresh)
@@ -245,7 +245,7 @@ class FindMode(Mode):
         self.main.app.push_screen(Choice("No convincing match", body, choices), done)
 
     def _back_to_find(self, drop: Proposal | None = None):
-        """Return from an /mr or /arxiv search started in /identify, at the same document."""
+        """Return from an /mr or /arxiv search started in /check identify, at the same document."""
         cur = self._find_current
         self._from_find = False
         self._find_current = None

@@ -30,9 +30,11 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | ^g | groups of the selected entry: ⏎ adds / removes a group, typing a new name creates one; reopens after each change, Esc closes (also `/groups`) |
 | ^d | download the PDF of the selected entry (DOI, else arXiv; see below) |
 | ^p | arXiv preprint: look for the published version on MathSciNet (see below) |
-| del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/autolink`, `/arxivids`, `/published`, `/updates`, `/mismatches`; its PDF can go to the trash), one entry of a duplicate group (`/duplicates`), or the document itself, moved to the trash (`/unlinked`, `/identify`). While editing text, Del deletes the character after the cursor as usual |
+| del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/check autolink`, `/check arxivids`, `/check published`, `/check updates`, `/check mismatches`; its PDF can go to the trash), one entry of a duplicate group (`/check duplicates`), or the document itself, moved to the trash (`/check unlinked`, `/check identify`). While editing text, Del deletes the character after the cursor as usual |
+| ^z | undo the last change to `papers.bib` (asks first; see below) |
+| ^t, shift+↑↓ | mark entries to act on them together (see below) |
 | ^r | reload `papers.bib` and rescan the folders |
-| esc | clear the prompt / back to the library |
+| esc | clear the prompt / back to the list you came from (e.g. `/check`) / back to the library / unmark |
 | ^c ^c | quit |
 
 Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on disk).
@@ -53,31 +55,92 @@ Search filters: `+pdf` (has a file), `-pdf` (no file), `!pdf` (file missing on d
 * Filter and sort stay active (shown above the prompt) and combine with the search text.
   `/filter` + Tab edits the current filter; `/filter` alone, `/sort default`, or Esc on an empty prompt clears them.
 
-The old command names (`/find`, `/files`, `/match`, `/eprints`, `/versions`, `/uniformize`,
-`/acceptall`) still work as aliases.
+The checks of the library are subcommands of `/check` (Tab after `/check ` lists them). Their names also
+work alone (`/unlinked` = `/check unlinked`), and so do the old names (`/find`, `/files`, `/match`,
+`/eprints`, `/versions`, `/uniformize`, `/acceptall`).
 
 | command | |
 |---|---|
 | `/arxiv <query>` | search arXiv (`au:name ti:word cat:math.PR`, or an id), newest first, up to 100 results. With no query it uses the selected entry or file. ⏎ searches, ⏎ again adds the selected hit (and can download the PDF to `papers/`). |
 | `/mr <query>` | search MathSciNet (`au:name ti:words y:2020`, or `MR1234567`). |
-| `/unlinked` | documents not linked to any entry. ⏎ on one lists the best matching entries (type to search all) and, at the top, **Search MathSciNet** / **Search arXiv** with a query from the file name; the entry you then add is linked to that file, and you are back in the list at the next document (Esc also returns here). The cursor starts on the best entry if it matches well, else on the MathSciNet search. |
-| `/identify [words]` | look up BibTeX online for unlinked documents (see below) |
-| `/autolink` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/all 95` accepts everything scoring ≥ 95. |
-| `/journals` | unify spellings of journal names (see below). `/journals all` applies every recommendation after one confirmation. |
+| `/check` | overview of all checks with counts (see below) |
+| `/text <words>` | search the text of all PDFs (see below) |
+| `/cites <file.tex or folder>` | write the `.bib` file of a LaTeX project: the entries it cites (see below) |
+| `/undo` | undo the last change (^z) |
+| `/mark <words>` / `all` / `none` | mark the entries matching the words (and the active filter), all of them, or none |
+| `/export marked FILE` | write the marked entries, cleaned like the export, to FILE |
+| `/check unlinked` | documents not linked to any entry. ⏎ on one lists the best matching entries (type to search all) and, at the top, **Search MathSciNet** / **Search arXiv** with a query from the file name; the entry you then add is linked to that file, and you are back in the list at the next document (Esc also returns here). The cursor starts on the best entry if it matches well, else on the MathSciNet search. |
+| `/check identify [words]` | look up BibTeX online for unlinked documents (see below) |
+| `/check autolink` | suggested entry ↔ file links for every entry without a file. ⏎ accepts, ^s skips, `/all 95` accepts everything scoring ≥ 95. |
+| `/check journals` | unify spellings of journal names (see below). `/check journals all` applies every recommendation after one confirmation. |
 | `/commit [msg]` | git: commit the bib file (and push), see below |
 | `/export` | writes the cleaned bibliography for LaTeX (`all.bib`, see below) |
 | `/unlink` | remove the file link of the selected entry (asks first) |
 | `/download` | download the PDF of the selected entry (see below); also the first row of the ^l link picker |
-| `/duplicates` | find duplicate entries and merge them (see below) |
-| `/mismatches [words]` | linked PDFs that seem to be a different paper than their entry (see below) |
-| `/published [words]` | find published versions of arXiv preprints and replace them (see below) |
-| `/updates [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
-| `/arxivids [words]` | find missing arXiv ids and add them as `eprint` (see below) |
+| `/check duplicates` | find duplicate entries and merge them (see below) |
+| `/check mismatches [words]` | linked PDFs that seem to be a different paper than their entry (see below) |
+| `/check published [words]` | find published versions of arXiv preprints and replace them (see below) |
+| `/check updates [words]` | check linked arXiv PDFs for newer arXiv versions and replace them (see below) |
+| `/check arxivids [words]` | find missing arXiv ids and add them as `eprint` (see below) |
+
+### Checks overview
+`/check` shows every check with its count: entries whose PDF is missing, linked PDFs that seem to be a
+different paper, duplicates, unlinked documents, journal spelling variants, entries without a document,
+an export older than `papers.bib`, uncommitted git changes, and parts of `papers.bib` that cannot be
+parsed. The counts that need no network are computed in the background (about 10 s, mostly reading
+PDFs); the online checks (missing arXiv ids, published versions, newer arXiv versions) run when chosen.
+⏎ opens the list; Esc in it comes back to the overview, counted again.
+
+### Project bibliographies
+`/cites ~/papers/myproject` (the folder, or its main `.tex` file) writes the project's `.bib` file with
+exactly the entries it cites, cleaned like the export. It reads the main file and what it `\input`s or
+`\include`s (comments ignored), plus the `.aux` file if there is one (citations made by macros,
+biblatex). The output is the file named by `\bibliography{…}` or `\addbibresource{…}`, else
+`<main>.bib`; a file bibrb did not write is only overwritten after asking. `\nocite{*}` writes everything.
+
+The list shows every cited key, missing ones first (with a guess when the key differs only by case or a
+typo). ⏎ on a missing key searches for it (MathSciNet for `MR…` keys, arXiv for arXiv ids, else
+MathSciNet with the names and year in the key); after adding you are back in the list and the `.bib` file
+is rewritten. An added entry gets its own key (MR number / arXiv id): use that in the `.tex` file.
+`/cites` alone repeats the last project.
+
+### Full-text search
+`/text Polchinski log-Sobolev` lists the documents whose text contains all the words (`"a phrase"` in
+quotes; case and accents are ignored), shown as their entry when one links them, with the pages where
+the words are (`pp. 3, 17, 42`). Documents with all the words on one page come first; when the words
+are only spread over different pages, the pages of the first word are shown (dimmed). Typing in the
+prompt searches again. The preview shows the passages, page by page. ⏎ opens the PDF at the page
+(asking which one when there are several); ^o opens it normally; ^l links a document no entry links;
+^e, ^g, ^y work as in the library.
+
+Opening at a page uses `page_viewer` from the config, e.g. `"evince --page-index={page} {file}"`
+(`okular -p {page} {file}`, `zathura -P {page} {file}`); when it is empty, evince is used if installed.
+
+The index is built in the background when bibrb starts: the first time it reads every PDF (a few
+minutes for a few thousand), afterwards only new and changed ones. It lives in `~/.cache/bibrb`
+(`fulltext-….sqlite`, one row per page, only the index, not the text). Scanned PDFs without text cannot be found.
+`fulltext = false` in the config switches it off.
+`/export` also copies the index to `.bibrb/fulltext.sqlite` (next to the iPad index; about 200 MB, only
+when it changed), so the iPad app can search the full text too.
+
+### Undo
+^z (or `/undo`) puts `papers.bib` back as it was before the last change of this session: an edit, link,
+merge, delete, replacement by the published version, groups, … (up to 20 changes, one at a time; a
+change to several entries at once is one step). Only `papers.bib`: files that were moved, downloaded or
+put in the trash stay where they are. When `papers.bib` was changed in between by something else (git
+pull, JabRef, an editor), undo is refused.
+
+### Marking entries
+^t marks or unmarks the selected entry (and moves on); shift+↓ / shift+↑ mark while moving;
+`/mark <words>` marks the entries matching the words, `/mark all` all that pass the active `/filter`.
+With entries marked, ^y copies their keys (`a,b,c`, for `\cite{…}`), ^g adds them all to a group (or
+removes them all), ^d downloads the PDFs of those that have none, del deletes them (one undo step), and
+`/export marked FILE` writes them to a `.bib` file. Esc unmarks.
 
 ### Finding entries for documents without one
-`/identify` lists the unlinked documents; ⏎ on one looks it up online right away. `/identify <words>` looks up all
-unlinked documents whose path contains the words, in the background: `/identify papers`, `/identify books`,
-`/identify papers/Ab`, `/identify inbox` (loose files in the library root). The lookup:
+`/check identify` lists the unlinked documents; ⏎ on one looks it up online right away. `/check identify <words>` looks up all
+unlinked documents whose path contains the words, in the background: `/check identify papers`, `/check identify books`,
+`/check identify papers/Ab`, `/check identify inbox` (loose files in the library root). The lookup:
 
 * **arXiv id** in the file name or in the arXiv stamp on the first page → the arXiv entry, or rather the
   **published version from MathSciNet** if there is one;
@@ -91,11 +154,11 @@ Each result is scored against the file name and the first-page text (title, auth
 | `+ 100 MR` | new entry: ⏎ opens the add dialog ("Add and link …") |
 | `⇢` | the paper is already in the library without a file: ⏎ links the file to that entry |
 | `=` | already in the library *with* a file (duplicate PDF?) |
-| `–` | nothing convincing: ⏎ offers to add the best guess anyway, to search MathSciNet or arXiv (query from the file name and the PDF's first page, editable), to open the PDF, or to skip; after adding (or Esc) you are back in the `/identify` list |
+| `–` | nothing convincing: ⏎ offers to add the best guess anyway, to search MathSciNet or arXiv (query from the file name and the PDF's first page, editable), to open the PDF, or to skip; after adding (or Esc) you are back in the `/check identify` list |
 
 ⏎ on a document that is still waiting looks it up right away. ^s skips, ^o opens the PDF, `/all 95` adds/links everything scoring ≥ 95 after one confirmation, and
 Esc stops the lookup. It runs at about 2 s per document (arXiv asks for ≥ 3 s between API calls). Results
-are cached in `~/.cache/bibrb/lookup.json`, so stopping and re-running is cheap; `/identify refresh …` looks
+are cached in `~/.cache/bibrb/lookup.json`, so stopping and re-running is cheap; `/check identify refresh …` looks
 up again. Needs `pdftotext` (poppler) for the first-page text.
 
 ### Downloading PDFs
@@ -118,8 +181,8 @@ only once the new one has arrived (and the new one takes its name); if the downl
 AMS's PDF server takes ~20 s to answer.
 
 ### Published versions of preprints
-`/published` asks MathSciNet, for every arXiv preprint (arXiv id, no MR number), whether it has been published
-(`/published <words>`: only matching entries; about one per second, in the background). On a selected preprint,
+`/check published` asks MathSciNet, for every arXiv preprint (arXiv id, no MR number), whether it has been published
+(`/check published <words>`: only matching entries; about one per second, in the background). On a selected preprint,
 **^p** checks just that one. A hit counts if MathSciNet links it to the preprint's arXiv id (✓, certain) or
 has the same title and a common author (≈, please check); never if MathSciNet links it to a different arXiv id.
 
@@ -128,7 +191,7 @@ stays as `eprint`. If the published entry is already in the library (⇢), the p
 `/all` replaces all ✓ matches; ≈ matches are reviewed one by one. The key changes: update `\cite`s.
 
 ### Newer arXiv versions
-`/updates` checks the linked PDFs of entries with an arXiv id (`/updates <words>`: only matching entries).
+`/check updates` checks the linked PDFs of entries with an arXiv id (`/check updates <words>`: only matching entries).
 Only arXiv PDFs are considered: the version comes from the arXiv stamp on the first page
 (`arXiv:1502.04482v1 [math.CO] …`) or the file name (`1309.1380v2.pdf`); journal PDFs of published papers
 (no stamp) are left alone. The latest versions are asked from arXiv in batches (~10 s for the whole library).
@@ -138,7 +201,7 @@ name (the entry does not change; the old version goes to the trash), `/all` upda
 ^o opens the arXiv page. If the title changed between versions, the preview says so.
 
 ### Missing arXiv ids
-`/arxivids` looks for the arXiv version of entries that have no arXiv id (`/arxivids <words>`: only matching
+`/check arxivids` looks for the arXiv version of entries that have no arXiv id (`/check arxivids <words>`: only matching
 entries):
 1. **MathSciNet** for MR entries: it records the arXiv version of publications; asked 100 entries per
    request, so all MR entries take ~20 s (needs MathSciNet access: VPN / sshuttle / pairing);
@@ -151,7 +214,7 @@ Found ids appear at the top: ⏎ adds `eprint = {<id>}`, `archiveprefix = {arXiv
 When duplicates are merged, the arXiv id of a merged preprint is kept in the same form.
 
 ### Duplicates
-`/duplicates` lists groups of entries that are the same work:
+`/check duplicates` lists groups of entries that are the same work:
 * ■ same arXiv id, MR number or DOI;
 * □ (nearly) the same title with a common author, typically a preprint (arXiv key) next to its published
   version (MR key). Never between parts of a series ("… I"/"… II"), a paper and its erratum, book
@@ -163,7 +226,7 @@ one write. ^s marks a group as "not duplicates"; `/all` merges all ■ groups wi
 choice after one confirmation. Deleted keys disappear: update `\cite` commands that use them.
 
 ### Mismatches
-`/mismatches` reads the first pages of every linked PDF (two for papers, eight for books, whose first
+`/check mismatches` reads the first pages of every linked PDF (two for papers, eight for books, whose first
 pages are often the series' cover; about 10 s in the background) and lists those that seem to be a
 different paper:
 * ✗ the arXiv stamp in the PDF's margin is another arXiv number than the entry's;
@@ -175,7 +238,7 @@ page), that entry is shown (→ key). The preview shows the beginning of the PDF
 unlink it, open it, or **not a mismatch**, which is remembered (`~/.cache/bibrb/mismatches-ok.json`)
 so it is not reported again. ^o opens the PDF, ^s skips, del deletes the entry. PDFs without usable text
 (scans, broken fonts) cannot be checked; the count is shown at the end.
-`/mismatches <words>` checks only the entries matching the words.
+`/check mismatches <words>` checks only the entries matching the words.
 
 ### Keys and duplicates
 * arXiv entries use the arXiv id as the key (`2609.28091`, `@Misc`, with `eprint` and `archiveprefix`;
@@ -193,7 +256,7 @@ so it is not reported again. ^o opens the PDF, ^s skips, del deletes the entry. 
   For an arXiv entry already in the library without a PDF, the add dialog offers to download just the PDF.
 
 ### Uniformizing journal names
-`/journals` groups variant spellings of the same journal and recommends one name, e.g.
+`/check journals` groups variant spellings of the same journal and recommends one name, e.g.
 
 ```
 Commun. Math. Phys.  ←  Comm. Math. Phys. (269) · Communications in Mathematical Physics (6)
@@ -321,7 +384,7 @@ Code layout:
   `versions.py`, `sources/`: matching, online lookups and the logic behind each list.
 - `bibrb/app.py`: the main screen: layout, prompt and commands, the library list, online search,
   adding, linking, downloading, editing, git and export.
-- `bibrb/ui/modes/`: one class per review list (`/identify`, `/unlinked`, `/autolink`, `/duplicates`, `/mismatches`,
-  `/journals`, `/arxivids`, `/published`, `/updates`). `base.py` describes the interface:
+- `bibrb/ui/modes/`: one class per review list (`/check identify`, `/check unlinked`, `/check autolink`, `/check duplicates`, `/check mismatches`,
+  `/check journals`, `/check arxivids`, `/check published`, `/check updates`). `base.py` describes the interface:
   the rows, how a row and its preview look, and what ⏎, ^s, ^o and /all do.
 - `bibrb/ui/style.py`, `commands.py`, `dialogs.py`: colours, the command list, dialogs.

@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 
 from ..widgets import VList
-from .commands import COMMANDS
+from .commands import CHECK_MODE, CHECKS, COMMANDS, GROUPS
 from .style import CORAL, MUTED
 
 
@@ -138,21 +138,26 @@ class Help(ModalScreen):
         t = Text()
         t.append("Keys\n", style=f"bold {CORAL}")
         for k, d in [("type", "search / filter (accent-insensitive; all words must match)"),
-                     ("↑ ↓ PgUp PgDn", "move selection"),
-                     ("⏎", "library: open PDF (or link one) · arXiv/MR: search, then add · files: link to entry · match: accept"),
-                     ("^o", "open document (or the abstract page for online hits)"),
+                     ("↑ ↓ PgUp PgDn", "move the selection"),
+                     ("⏎", "act on the selected row: library: open the PDF (or link one); arXiv / MathSciNet: "
+                           "search, then add; in the other lists see the line under the prompt"),
+                     ("^o", "open the document (online hits and some lists: the arXiv / MathSciNet page)"),
                      ("^l", "link a document to the selected entry"),
-                     ("^e", "edit entry in $EDITOR"),
-                     ("^y", "copy citation key"),
+                     ("^e", "edit the entry in $EDITOR"),
+                     ("^y", "copy the citation key (with entries marked: all their keys)"),
+                     ("^g", "groups of the selected entry (or of all marked)"),
+                     ("^d", "download the PDF of the selected entry (or of all marked; DOI, else arXiv)"),
                      ("^p", "arXiv preprint: look for the published version (MathSciNet)"),
-                     ("^d", "download the PDF of the selected entry (DOI, else arXiv)"),
-                     ("^g", "add / remove groups of the selected entry"),
-                     ("del", "delete the selected entry (asks; the PDF can go to the trash)"),
-                     ("^s", "match: skip suggestion"),
-                     ("^r", "reload papers.bib and rescan folders"),
-                     ("tab", "complete /command"),
-                     ("esc", "clear prompt · back to library"),
-                     ("^c", "clear prompt · quit")]:
+                     ("^t  shift+↑↓", "mark entries to act on them together; esc unmarks"),
+                     ("del", "delete what the selected row stands for (asks): the entry (its PDF can go to the "
+                             "trash), all marked entries, or an unlinked document"),
+                     ("^s", "review lists: skip the selected row"),
+                     ("^z", "undo the last change to papers.bib (asks)"),
+                     ("^r", "reload papers.bib and rescan the folders"),
+                     ("tab", "complete a /command and its arguments"),
+                     ("esc", "clear the prompt · back to the list you came from · back to the library · unmark"),
+                     ("^c", "clear the prompt · twice: quit"),
+                     ("?", "this help")]:
             t.append(f"  {k:<15}", style="bold")
             t.append(d + "\n")
         t.append("\nFilters\n", style=f"bold {CORAL}")
@@ -161,11 +166,26 @@ class Help(ModalScreen):
         t.append("      authors must all match · y:2020, 2020-, -1990 · several j: are OR-ed · tab completes\n",
                  style=MUTED)
         t.append("  /sort author | author desc | year | year desc | default\n")
-        t.append("\nCommands\n", style=f"bold {CORAL}")
-        for c in COMMANDS:
-            t.append(f"  /{c.name:<9}", style="bold")
-            t.append(f"{c.args:<8}", style=MUTED)
-            t.append(c.help + "\n")
+        shown = [c for c in COMMANDS if not c.modes]
+        nw = max(len(c.name) for c in shown + CHECKS) + 2
+        aw = max(len(c.args) for c in shown + CHECKS) + 2
+        for g in GROUPS:
+            t.append(f"\nCommands: {g}\n", style=f"bold {CORAL}")
+            for c in shown:
+                if c.group == g:
+                    t.append(f"  /{c.name:<{nw + 6}}", style="bold")
+                    t.append(f"{c.args:<{aw}}", style=MUTED)
+                    t.append(f"{c.key:<4}", style=f"bold {CORAL}")
+                    t.append(c.help + "\n")
+        t.append("\nChecks", style=f"bold {CORAL}")
+        t.append("   /check alone: overview with counts; the names also work alone (/unlinked)\n", style=MUTED)
+        for c in CHECKS:
+            t.append(f"  /check {c.name:<{nw}}", style="bold")
+            t.append(f"{c.args:<{aw}}", style=MUTED)
+            t.append("    " + c.help + "\n")
+            for sub in COMMANDS:
+                if CHECK_MODE.get(c.name) in sub.modes:
+                    t.append(f"        in this list: /{sub.name} {sub.args}  {sub.help}\n", style=MUTED)
         with Vertical(id="dialog", classes="wide"):
             with VerticalScroll(id="dlg-body"):
                 yield Static(t)

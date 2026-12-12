@@ -1,4 +1,4 @@
-"""The /journals list (see base.py for the interface)."""
+"""The /check journals list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ from .base import Mode, background
 
 
 class JournalsMode(Mode):
-    """/journals: journals with variant spellings."""
+    """/check journals: journals with variant spellings."""
     name = "journals"
     label = "journals"
     placeholder = "Filter journals"
-    hints = "⏎ choose name · /as <name> custom · ^s skip · /journals all · esc back"
+    hints = "⏎ choose name · /as <name> custom · ^s skip · /check journals all · esc back"
     item_types = (JGroup,)
 
     def items(self, q):
@@ -93,7 +93,7 @@ class JournalsMode(Mode):
     def journal_as(self, name: str):
         g = self.main.selected() if self.main.mode == "journals" else None
         if not isinstance(g, JGroup):
-            self.main.notify("/as works in /journals: select a journal first", severity="warning")
+            self.main.notify("/as works in /check journals: select a journal first", severity="warning")
             return
         if not name.strip():
             self.main.notify("usage: /as Commun. Math. Phys.", severity="warning")
@@ -151,6 +151,6 @@ class JournalsMode(Mode):
             if len(g.keys[v]) > 3:
                 t.append(f"     … {len(g.keys[v]) - 3} more\n", style=MUTED)
         if hints:
-            t.append("\n⏎ choose name · /as <name> custom · ^s skip · /journals all\n", style=MUTED)
+            t.append("\n⏎ choose name · /as <name> custom · ^s skip · /check journals all\n", style=MUTED)
         t.append("Spelled-out names that get replaced are kept in fjournal.", style=MUTED)
         return t

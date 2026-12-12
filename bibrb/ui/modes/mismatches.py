@@ -1,15 +1,13 @@
-"""The /mismatches list (see base.py for the interface)."""
+"""The /check mismatches list (see base.py for the interface)."""
 
 from __future__ import annotations
 
 import os
-from concurrent.futures import ThreadPoolExecutor
-
 from rich.console import Group
 from rich.text import Text
 
 from ... import latex
-from ...mismatches import Accepted, Checker, Mismatch, read_pages
+from ...mismatches import Accepted, Mismatch, check_all
 from ..dialogs import Choice
 from ..style import BLUE, CORAL, GREEN, MUTED, RED, YELLOW, _ellip
 from .base import ReviewMode, background
@@ -21,7 +19,7 @@ def _accepted_path() -> str:
 
 
 class MismatchesMode(ReviewMode):
-    """/mismatches: linked PDFs that seem to be a different paper than their entry."""
+    """/check mismatches: linked PDFs that seem to be a different paper than their entry."""
     name = "mismatches"
     label = "mismatches"
     placeholder = "Filter entries"
@@ -154,23 +152,15 @@ class MismatchesMode(ReviewMode):
 
     @background(exclusive=True, group="mismatches")
     def _worker(self, pairs):
-        checker = Checker(self.core.entries)
-        found, unreadable, n = [], 0, len(pairs)
+        found, unreadable = check_all(
+            self.core.entries, pairs, self.accepted,
+            lambda i, n, f: self.main.app.call_from_thread(self._progress, f, f"Reading {i}/{n} PDFs…"))
+        self.main.app.call_from_thread(self._done, found, len(pairs), unreadable)
 
-        def read(pair):
-            e, d = pair
-            return read_pages(d.path, Checker.pages_for(e, d.rel))
-        with ThreadPoolExecutor(8) as ex:
-            for i, ((e, d), raw) in enumerate(zip(pairs, ex.map(read, pairs))):
-                if not Checker.readable(raw):
-                    unreadable += d.path.lower().endswith(".pdf")
-                    continue
-                m = checker.check(e, d.rel, d.path, raw)
-                if m is not None and m not in self.accepted:
-                    found.append(m)
-                if i % 50 == 49:
-                    self.main.app.call_from_thread(self._progress, list(found), f"Reading {i + 1}/{n} PDFs…")
-        self.main.app.call_from_thread(self._done, found, n, unreadable)
+    def show(self, found):
+        """Open the list with results computed elsewhere (/check)."""
+        self.mismatch_rows = list(found)
+        self.main.set_mode(self.name, "")
 
     def _progress(self, found, msg):
         self.mismatch_rows = found

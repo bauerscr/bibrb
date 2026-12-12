@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 import subprocess
 
 from rich.text import Text
@@ -53,6 +54,14 @@ def bib_highlight(raw: str) -> Text:
         else:
             out.append(line, style="#c8b48a" if line.strip() not in ("}", ")") else MUTED)
     return out
+
+
+def page_command(page_viewer: str, path: str, page: int) -> list[str] | None:
+    """The command that opens a PDF at a page, or None if no viewer for that is known."""
+    template = page_viewer or ("evince --page-index={page} {file}" if shutil.which("evince") else "")
+    if not template:
+        return None
+    return [a.replace("{page}", str(page)).replace("{file}", path) for a in shlex.split(template)]
 
 
 def open_external(viewer: str, target: str):

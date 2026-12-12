@@ -133,3 +133,34 @@ func lastName(_ name: String) -> String {
     if let comma = name.firstIndex(of: ",") { return String(name[..<comma]).trimmingCharacters(in: .whitespaces) }
     return name.split(separator: " ").last.map(String.init) ?? name
 }
+
+
+enum SearchScope: Hashable {
+    case papers, fullText
+}
+
+/// A PDF to show at a page (a full-text hit), with the words to highlight.
+struct PageView: Identifiable {
+    let url: URL
+    let title: String
+    let pages: [Int]            // the matching pages, to step through
+    let start: Int
+    let words: [String]
+    var id: String { url.absoluteString }
+}
+
+/// A short passage around the first search word on a page.
+struct Snippet {
+    let page: Int
+    let text: String
+
+    static func find(in pageText: String, words: [String], page: Int) -> Snippet? {
+        let text = pageText.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        guard let first = words.first,
+              let r = text.range(of: first, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
+        let lo = text.index(r.lowerBound, offsetBy: -70, limitedBy: text.startIndex) ?? text.startIndex
+        let hi = text.index(r.upperBound, offsetBy: 150, limitedBy: text.endIndex) ?? text.endIndex
+        let s = text[lo..<hi].trimmingCharacters(in: .whitespaces)
+        return Snippet(page: page, text: (lo > text.startIndex ? "…" : "") + s + (hi < text.endIndex ? "…" : ""))
+    }
+}

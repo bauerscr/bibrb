@@ -37,14 +37,20 @@ struct LibraryView: View {
             NavigationStack { content }
         }
         .quickLookPreview($store.previewURL)
+        .fullScreenCover(item: $store.pageView) { pv in PageViewer(item: pv) }
     }
 
     private var content: some View {
         let results = store.results
+        let textHits = store.scope == .fullText ? store.textResults : []
         return GeometryReader { geo in
             VStack(spacing: 0) {
-                entryList(results)
-                if let e = selectedEntry {
+                if store.scope == .fullText {
+                    textList(textHits)
+                } else {
+                    entryList(results)
+                }
+                if store.scope == .papers, let e = selectedEntry {
                     EntryPanel(entry: e, available: geo.size.height,
                                close: { selection = nil }, searchAuthor: showAuthor)
                         .transition(.move(edge: .bottom))
@@ -54,7 +60,8 @@ struct LibraryView: View {
         }
         .searchable(text: $store.query, tokens: $store.tokens,
                     placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: Text("Title, author, key · y:2020- · j:journal")) { token in
+                    prompt: Text(store.scope == .fullText ? "Words in the PDFs · \"a phrase\""
+                                                          : "Title, author, key · y:2020- · j:journal")) { token in
             Label(token.label, systemImage: token.icon)
         }
         .searchSuggestions {
@@ -66,7 +73,60 @@ struct LibraryView: View {
         .autocorrectionDisabled()
         .navigationTitle("\((store.shelf ?? .all).title) · \(results.count)\(store.onlyWithPDF ? " with PDF" : "")")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbar }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Search in", selection: $store.scope) {
+                    Text("Papers").tag(SearchScope.papers)
+                    Text("Full text").tag(SearchScope.fullText)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+            }
+            toolbar
+        }
+    }
+
+    /// Full-text hits: the paper (or file), its matching pages and a passage. Tap opens the PDF
+    /// at the first page; long press lists the pages.
+    private func textList(_ hits: [TextHit]) -> some View {
+        List(hits) { hit in
+            Button { store.open(hit) } label: {
+                TextHitRow(hit: hit, entry: store.entry(for: hit), snippet: store.cachedSnippet(hit))
+            }
+            .buttonStyle(.plain)
+            .task(id: hit.rel + store.query) { await store.loadSnippet(hit) }
+            .contextMenu {
+                Section("Open at") {
+                    ForEach(hit.pages.prefix(12), id: \.self) { p in
+                        Button("Page \(p)") { store.open(hit, page: p) }
+                    }
+                }
+                if let e = store.entry(for: hit) {
+                    Button {
+                        store.scope = .papers
+                        selection = e.key
+                    } label: { Label("Show the entry", systemImage: "info.circle") }
+                    Button { UIPasteboard.general.string = e.key } label: { Label("Copy Key", systemImage: "key") }
+                }
+                if let url = store.fileURL(hit.rel) {
+                    ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if store.textIndex == nil {
+                ContentUnavailableView("No full-text index", systemImage: "doc.text.magnifyingglass",
+                                       description: Text("Run /export in bibrb on the computer (with fulltext on) "
+                                                         + "and let Möbius Sync bring .bibrb/fulltext.sqlite over."))
+            } else if store.query.trimmingCharacters(in: .whitespaces).isEmpty {
+                ContentUnavailableView("Search the text of all PDFs", systemImage: "doc.text.magnifyingglass",
+                                       description: Text("Every word must occur; \"a phrase\" in quotes. "
+                                                         + "\(store.textIndex?.count ?? 0) documents indexed."))
+            } else if hits.isEmpty {
+                ContentUnavailableView.search(text: store.query)
+            }
+        }
     }
 
     private func entryList(_ results: [BibEntry]) -> some View {
@@ -228,6 +288,44 @@ struct EntryActions: View {
                 }
             }
         }
+    }
+}
+
+struct TextHitRow: View {
+    let hit: TextHit
+    let entry: BibEntry?
+    let snippet: Snippet?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(entry.map { $0.title.isEmpty ? $0.key : $0.title } ?? (hit.rel as NSString).lastPathComponent)
+                    .font(.body.weight(.medium))
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text(pagesText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(hit.together ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            }
+            if let e = entry {
+                Text([e.shortAuthors, e.year].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let s = snippet {
+                Text(s.text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private var pagesText: String {
+        let shown = hit.pages.prefix(4).map(String.init).joined(separator: ", ")
+        return (hit.pages.count == 1 ? "p. " : "pp. ") + shown + (hit.pages.count > 4 ? " +\(hit.pages.count - 4)" : "")
     }
 }
 

@@ -126,6 +126,13 @@ Files creates `BibrbReader.swiftpm 2` and the shortcut keeps pointing to the old
 * **Documents** open in Quick Look (PDF and other formats it knows), with page thumbnails, search,
   Share and "Open in…" another app (e.g. a PDF annotator). DjVu files are offered via Share.
 * **Keyboard**: ↑↓ move, Return or ⌘O opens, Esc closes the panel.
+* **Full text**: switch the search to **Full text** (top of the screen) to search the text of all PDFs:
+  every word must occur, `"a phrase"` in quotes, accents and case ignored; the sidebar (folders, groups,
+  recent) and author / journal chips still narrow it down. Each result shows the paper (or the file), the
+  pages with the words and a passage. Tap opens the PDF at the first of these pages with the words
+  highlighted; ⌄ / ⌃ (or ⌘↓ / ⌘↑) jump to the next / previous matching page. Long press: open at another
+  page, show the entry, copy the key, share. The index is `.bibrb/fulltext.sqlite`, copied there by
+  `/export` on the computer (it is built there, in the background; `fulltext = true`, the default).
 * A new index (after `/export` on the computer and a Möbius sync) is picked up when the app comes to the
   foreground, or with pull-to-refresh / "Reload index".
 

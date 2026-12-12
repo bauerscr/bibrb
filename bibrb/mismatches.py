@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz
@@ -120,6 +121,28 @@ class Checker:
             elif f > second:
                 second = f
         return best_key if best >= SUGGEST_MIN and best - second >= 0.1 else ""
+
+
+def check_all(entries, pairs, accepted=None, progress=None) -> tuple[list[Mismatch], int]:
+    """Check (entry, document) pairs, reading the PDFs 8 at a time.  Returns (mismatches, number of
+    PDFs without usable text).  progress(done, total, found) is called every 50 documents."""
+    checker = Checker(entries)
+    found, unreadable, n = [], 0, len(pairs)
+
+    def read(pair):
+        e, d = pair
+        return read_pages(d.path, Checker.pages_for(e, d.rel))
+    with ThreadPoolExecutor(8) as ex:
+        for i, ((e, d), raw) in enumerate(zip(pairs, ex.map(read, pairs))):
+            if not Checker.readable(raw):
+                unreadable += d.path.lower().endswith(".pdf")
+            else:
+                m = checker.check(e, d.rel, d.path, raw)
+                if m is not None and (accepted is None or m not in accepted):
+                    found.append(m)
+            if progress and i % 50 == 49:
+                progress(i + 1, n, list(found))
+    return found, unreadable
 
 
 class Accepted:

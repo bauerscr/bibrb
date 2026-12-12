@@ -9,13 +9,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from dataclasses import dataclass
 
 import requests
 from rapidfuzz import fuzz, process
 
 from . import latex
 from .bibfile import BibFile, Entry, parse_entry, set_field_raw, validate_entry
-from . import duplicates, export, fetchpdf, gitsync, index, journals, versions
+from . import cites, duplicates, export, fetchpdf, fulltext, gitsync, index, journals, versions
 from .config import Config
 from .filters import Filter, author_counts, group_counts, groups_of, journal_counts, sort_entries
 from .pdfs import DocFile, Library
@@ -44,16 +45,42 @@ def _writer(fn):
             raise BusyError("papers.bib is being updated in the background (git pull, download, …): "
                             "try again in a moment")
         try:
-            return fn(self, *args, **kwargs)
+            outer = self._depth == 0
+            if outer:                       # one undo step per action, however many writes it makes
+                self.bib.write_log, n_log = [], len(self.log)
+            self._depth += 1
+            try:
+                return fn(self, *args, **kwargs)
+            finally:
+                self._depth -= 1
+                if outer:
+                    written, self.bib.write_log = self.bib.write_log, None
+                    if written and fn.__name__ != "undo":
+                        what = [f"{a} {b}" for a, b in self.log[n_log:]] or [fn.__name__.strip("_").replace("_", " ")]
+                        label = what[0] + (f" (+{len(what) - 1} more)" if len(what) > 1 else "")
+                        self.undo_stack.append(UndoStep(label, written[0], self.bib.stamp))
+                        del self.undo_stack[:-UNDO_STEPS]
         finally:
             self.lock.release()
     return wrap
+
+
+UNDO_STEPS = 20
+
+
+@dataclass
+class UndoStep:
+    label: str              # e.g. "merge 2202.02295 → MR4720217"
+    before: str             # papers.bib before the change
+    stamp: tuple            # papers.bib right after it (undo only if nothing changed it since)
 
 
 class Core:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.lock = threading.RLock()
+        self._depth = 0                     # nesting of @_writer calls (under the lock)
+        self.undo_stack: list[UndoStep] = []
         self.last_kept: list[str] = []      # files not trashed because another entry links them
         self.bib = BibFile(cfg.bibpath)
         self.lib = Library(cfg.root, cfg.folders, cfg.inbox)
@@ -689,7 +716,84 @@ class Core:
         if c.index_path:
             n = index.write(self, c.index_path)
             msg += f"\n{os.path.relpath(c.index_path, c.root)}: {n} entries (for the iPad app)"
+            msg += self._export_fulltext()
         return msg
+
+    @_writer
+    def set_groups_many(self, changes: dict[str, list[str]]) -> int:
+        """Set the groups of several entries: one action (one undo step)."""
+        for key, groups in changes.items():
+            self.set_groups(key, groups)
+        return len(changes)
+
+    @_writer
+    def delete_many(self, keys: list[str], trash_files: bool = False) -> list[str]:
+        """Delete several entries: one action (one undo step). Returns the trashed files."""
+        trashed, kept = [], []
+        for k in keys:
+            if k in self.bib.by_key:
+                trashed += self.delete(k, trash_files=trash_files)
+                kept += self.last_kept
+        self.last_kept = kept
+        return trashed
+
+    @_writer
+    def undo(self) -> str:
+        """Put papers.bib back as it was before the last change made in this session.
+        Only papers.bib: files that were moved, downloaded or trashed stay where they are."""
+        if not self.undo_stack:
+            raise ValueError("nothing to undo")
+        step = self.undo_stack[-1]
+        if self.bib.changed_on_disk() or self.bib.stamp != step.stamp:
+            self.undo_stack.clear()
+            raise ConflictError("papers.bib was changed since (by git pull, JabRef, an editor, …): "
+                                "undo is no longer possible")
+        self.bib._write_text(step.before)
+        self.bib.load()
+        self.undo_stack.pop()
+        if self.undo_stack:                 # papers.bib is now as right after the previous step
+            self.undo_stack[-1].stamp = self.bib.stamp
+        self.refresh()
+        self.log.append(("undo", step.label))
+        return step.label
+
+    def write_cites(self, proj: "cites.Project") -> int:
+        """Write the entries a LaTeX project cites (cleaned like the export) to its .bib file.
+        Returns the number of entries written."""
+        self.reload_if_changed()
+        out = os.path.realpath(proj.out)
+        if out in (os.path.realpath(self.bib.path), os.path.realpath(self.cfg.export_path)):
+            raise ValueError(f"{proj.out} is papers.bib or the export file: not overwritten")
+        by = self.bib.by_key
+        keys = ([e.key for e in self.bib.entries] if proj.everything
+                else [c.key for c in proj.cited if c.key in by])
+        entries = [by[k] for k in keys]
+        have = set(keys)
+        for e in list(entries):                       # crossref targets are needed too
+            x = e.get("crossref").strip()
+            if x in by and x not in have:
+                entries.append(by[x])
+                have.add(x)
+        text, res = export.export_text("\n\n".join(e.raw for e in entries) + "\n",
+                                       drop=self.cfg.export_drop_fields, replace=self.cfg.export_replace,
+                                       abbreviate=self.cfg.export_abbreviate_names,
+                                       arxiv_note=self.cfg.export_arxiv_note)
+        header = cites.HEADER.format(bib=os.path.basename(self.bib.path), tex=os.path.basename(proj.tex))
+        export.write_atomic(proj.out, header + text)
+        return res.entries
+
+    def _export_fulltext(self) -> str:
+        """The full-text index (if bibrb keeps one) next to the iPad index, for the iPad app."""
+        src = fulltext.default_path(self.cfg.root)
+        if not (self.cfg.fulltext and os.path.exists(src)):
+            return ""
+        target = os.path.join(os.path.dirname(self.cfg.index_path), "fulltext.sqlite")
+        try:
+            copied = fulltext.FullText(src).export(target)
+        except Exception as ex:  # noqa: BLE001
+            return f"\nfull-text index for the iPad: {ex}"
+        rel = os.path.relpath(target, self.cfg.root)
+        return f"\n{rel}: " + ("updated" if copied else "unchanged") + " (full-text search on the iPad)"
 
     def _export_run(self, msg: str) -> tuple[int, str]:
         c = self.cfg

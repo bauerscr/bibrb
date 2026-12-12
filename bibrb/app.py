@@ -34,7 +34,8 @@ from .sources import Hit, friendly_error
 from .sources import arxiv
 from .widgets import VList
 
-from .ui.commands import CMD_BY_NAME, COMMANDS, MODE_LABEL, PLACEHOLDER, Command, Completion
+from .ui.commands import (CHECK_BY_NAME, CHECKS, CMD_BY_NAME, MODE_LABEL, PLACEHOLDER, Command, CommandGroup,
+                          Completion, menu)
 from .ui.dialogs import Choice, Help, Picker
 from .ui.modes.files import FilesMode
 from .ui.modes.base import Mode
@@ -46,15 +47,23 @@ from .ui.modes.publish import PublishMode
 from .ui.modes.eprints import EprintsMode
 from .ui.modes.versions import VersionsMode
 from .ui.modes.mismatches import MismatchesMode
+from .ui.modes.cites import CitesMode
+from .ui.modes.check import CheckMode, CheckRow
+from .ui.modes.text import TextHit, TextMode
+from .fulltext import FullText, default_path as fulltext_path
+from .cites import Cited
 from .mismatches import Mismatch
 from .ui.style import (BLUE, CORAL, GREEN, MUTED, RED, SPINNER, THEME, YELLOW, _ellip, bib_highlight,
-                       open_external)
+                       open_external, page_command)
 
 # ═════════════════════════════════════════════════════════════════ main
 def _mode_attr(mode: str, attr: str):
     """main.<attr> is the state of a mode (kept for shared code and tests)."""
     return property(lambda self: getattr(self.modes[mode], attr),
                     lambda self, v: setattr(self.modes[mode], attr, v))
+
+
+RETURNING = ("files", "cites")        # lists that /mr and /arxiv searches return to
 
 
 class Main(Screen):
@@ -78,6 +87,10 @@ class Main(Screen):
         Binding("ctrl+p", "publish_one", show=False, priority=True),
         Binding("ctrl+d", "download", show=False, priority=True),
         Binding("ctrl+g", "groups", show=False, priority=True),
+        Binding("ctrl+z", "undo", show=False, priority=True),
+        Binding("ctrl+t", "mark", show=False, priority=True),
+        Binding("shift+down", "mark_move(1)", show=False, priority=True),
+        Binding("shift+up", "mark_move(-1)", show=False, priority=True),
     ]
 
     version_checks = _mode_attr("versions", "version_checks")
@@ -112,6 +125,11 @@ class Main(Screen):
         self.modes["eprints"] = EprintsMode(self)
         self.modes["versions"] = VersionsMode(self)
         self.modes["mismatches"] = MismatchesMode(self)
+        self.modes["cites"] = CitesMode(self)
+        self.modes["check"] = CheckMode(self)
+        self.modes["text"] = TextMode(self)
+        self.fulltext: FullText | None = None      # full-text index of the PDFs (/text)
+        self._ft_stop = threading.Event()
         self.mode = "library"
         self.items: list = []
         self.total = 0
@@ -125,6 +143,7 @@ class Main(Screen):
         self._cand_cache: dict[str, list] = {}
         self._preview_timer = None
         self._dup_cache: dict = {}
+        self.marked: dict[str, None] = {}      # keys of marked entries, in the order marked
         self.filter = flt.Filter()
         self.sort: tuple[str, bool] | None = None
         self._anchor = None   # last selected entry / file / group (survives typing a /command)
@@ -136,7 +155,8 @@ class Main(Screen):
     def compose(self) -> ComposeResult:
         yield Static(id="header")
         with Horizontal(id="main"):
-            yield VList(self.render_item, id="results", empty="no matches")
+            yield VList(self.render_item, id="results", empty="no matches",
+                        selectable=lambda x: not isinstance(x, CommandGroup))
             preview = VerticalScroll(id="preview")
             preview.can_focus = False          # the prompt keeps the keyboard; the wheel still scrolls
             with preview:
@@ -166,6 +186,27 @@ class Main(Screen):
     @work(thread=True, group="warm")
     def _warm_worker(self):
         self.core.warm()
+        if self.core.cfg.fulltext:
+            try:
+                self.fulltext = FullText(fulltext_path(self.core.cfg.root))
+            except Exception as ex:  # noqa: BLE001
+                self.app.call_from_thread(self.notify, f"full-text index: {ex}", severity="warning")
+                return
+            self._fulltext_worker()
+
+    @work(thread=True, exclusive=True, group="fulltext")
+    def _fulltext_worker(self):
+        """Bring the full-text index up to date (only new and changed PDFs are read)."""
+        n = self.fulltext.update(list(self.core.lib.files), stop=self._ft_stop)
+        if n:
+            self.app.call_from_thread(self._fulltext_updated)
+
+    def _fulltext_updated(self):
+        if self.mode == "text":
+            self.refresh_list(stay=True)
+
+    def on_unmount(self):
+        self._ft_stop.set()
 
     @property
     def input(self) -> Input:
@@ -203,6 +244,12 @@ class Main(Screen):
     def completions(self, q: str) -> list[Completion]:
         name, _, arg = q[1:].partition(" ")
         cmd = "/" + CMD_BY_NAME[name.lower()].name + " "
+        if CMD_BY_NAME[name.lower()].name == "check":
+            a = arg.strip().lower()
+            if " " in a:                        # past the name: arguments of that check
+                return []
+            return [Completion(f"{c.name} {c.args}".strip(), f"/check {c.name} ", c.help)
+                    for c in CHECKS if not a or c.name.startswith(a) or any(x.startswith(a) for x in c.alias)]
         if CMD_BY_NAME[name.lower()].name == "sort":
             a = arg.strip().lower()
             return [Completion(k, cmd + k, d) for k, d in flt.SORTS.items() if not a or k.startswith(a)]
@@ -230,7 +277,8 @@ class Main(Screen):
 
     def update_hints(self):
         h = self.modes[self.effective_mode].hints if self.effective_mode in self.modes else {
-            "library": "⏎ open pdf · ^l link · ^d download · ^g groups · ^e edit · ^y key · ^p published? · del delete · ? help",
+            "library": "⏎ open PDF · ^l link · ^d download · ^g groups · ^e edit · ^y key · ^p published? · ^t mark · "
+                       "del delete · ^z undo · ? help",
             "arxiv": "⏎ search · ⏎ again to add selected · ^o abstract · esc back",
             "mr": "⏎ search · ⏎ again to add selected · ^o MathSciNet page · esc back",
             "cmd": "⏎ run · tab complete · esc cancel",
@@ -239,6 +287,9 @@ class Main(Screen):
             h = "tab complete · ⏎ apply · ↑↓ choose · esc cancel"
         if self.mode in ("arxiv", "mr") and self.pending_file:
             h = f"adding for file: {self.pending_file.name} · " + h
+        if self.effective_mode == "library" and self.marked:
+            h = (f"{len(self.marked)} marked: ^y copy keys · ^g groups · ^d download · del delete · "
+                 "/export marked FILE · ^t / shift+↑↓ mark · esc unmark all")
         self.query_one("#hint-left", Static).update(Text(h, style=MUTED))
         if self.effective_mode in ("arxiv", "mr", "cmd"):
             right = f"{len(self.items)}"
@@ -247,6 +298,13 @@ class Main(Screen):
         self.query_one("#hint-right", Static).update(Text(right, style=MUTED))
 
     def _tick(self):
+        ft = self.fulltext
+        if self.mode == "text" and ft is not None and ft.running and (not self.busy_msg or
+                                                                         self.busy_msg.startswith("Indexing")):
+            done, total = ft.progress
+            self.busy_msg = f"Indexing the PDFs {done}/{total} (searching those indexed so far)…"
+        elif self.busy_msg.startswith("Indexing the PDFs") and not (ft and ft.running and self.mode == "text"):
+            self.busy_msg = ""
         busy = self.query_one("#busy", Static)
         if self.busy_msg:
             self._spin = (self._spin + 1) % len(SPINNER)
@@ -260,13 +318,25 @@ class Main(Screen):
     def effective_mode(self) -> str:
         return "cmd" if self.input.value.startswith("/") else self.mode
 
+    def _return_mode(self):
+        """The list an /mr or /arxiv search was started from, to go back to after adding (or Esc)."""
+        if self.mode in ("arxiv", "mr"):
+            for name in RETURNING:
+                if self.modes[name].came_from is not None:
+                    return self.modes[name]
+        return None
+
     def set_mode(self, mode: str, text: str | None = None):
         if self.mode in ("library", "files", "match") and not self.input.value.startswith("/"):
             self.saved_input[self.mode] = self.input.value
         if mode not in ("arxiv", "mr"):
             self.pending_file = None
-            if mode != "files":
-                self.modes["files"].came_from = None
+            for name in RETURNING:
+                if mode != name:
+                    self.modes[name].came_from = None
+        chk = self.modes["check"]
+        if chk.opened is not None and mode not in (chk.opened, "check", "arxiv", "mr"):
+            chk.opened = None                   # went elsewhere: Esc no longer returns to /check
         self.mode = mode
         chip = self.query_one("#chip", Static)
         m = self.modes.get(mode)
@@ -293,6 +363,12 @@ class Main(Screen):
             return (type(x).__name__, x.key)
         if isinstance(x, Mismatch):
             return ("mm", x.id)
+        if isinstance(x, Cited):
+            return ("c", x.key)
+        if isinstance(x, CheckRow):
+            return ("chk", x.id)
+        if isinstance(x, TextHit):
+            return ("txt", x.rel)
         if isinstance(x, DupGroup):
             return ("d", tuple(x.keys))
         if isinstance(x, JGroup):
@@ -314,16 +390,14 @@ class Main(Screen):
         q = self.input.value
         mode = self.effective_mode
         if mode == "cmd" and " " in q and CMD_BY_NAME.get(q[1:].split(" ")[0].lower()) in (
-                CMD_BY_NAME["filter"], CMD_BY_NAME["sort"]):
+                CMD_BY_NAME["filter"], CMD_BY_NAME["sort"], CMD_BY_NAME["check"]):
             items = self.completions(q)
             self.items, self.total = items, len(items)
         elif mode == "cmd":
-            name = q[1:].split(" ")[0].lower()
-            items = [c for c in COMMANDS if c.name.startswith(name) or any(a.startswith(name) for a in c.alias)]
-            if name in CMD_BY_NAME and CMD_BY_NAME[name] in items:
-                items.remove(CMD_BY_NAME[name])
-                items.insert(0, CMD_BY_NAME[name])
-            self.items, self.total = items, len(items)
+            self.items, best = menu(q[1:].split(" ")[0], self.mode)
+            self.total = sum(isinstance(x, Command) for x in self.items)
+            if keep is None:
+                keep = best
         elif mode in self.modes:
             self.items, self.total = self.modes[mode].items(q)
         elif mode == "library":
@@ -381,12 +455,17 @@ class Main(Screen):
             t.append(f"{x.label}", style=f"bold {CORAL}" if x.insert is not None else MUTED)
             if x.detail:
                 t.append(f"  {x.detail}", style=MUTED)
+        elif isinstance(x, CommandGroup):
+            t.append(x.title, style=f"bold {MUTED}")
         elif isinstance(x, Command):
-            t.append(f"/{x.name:<10}", style=f"bold {CORAL}")
-            t.append(f"{x.args:<14}", style=MUTED)
+            t.append(f"  /{x.name:<11}", style=f"bold {CORAL}")
+            t.append(f"{x.args:<19}", style=MUTED)
+            t.append(f"{x.key:<4}", style=f"bold {CORAL}")
             t.append(x.help, style=MUTED)
         elif isinstance(x, Entry):
             st = self.core.status.get(x.key)
+            if self.marked:
+                t.append("▌" if x.key in self.marked else " ", style=f"bold {CORAL}")
             t.append({"ok": "● ", "missing": "✗ ", "none": "○ "}[st],
                      style={"ok": GREEN, "missing": RED, "none": "#555555"}[st])
             t.append(f"{_ellip(latex.short_authors(x.last_names), 24):<24} ", style=BLUE)
@@ -566,10 +645,16 @@ class Main(Screen):
                 self.refresh_list()
         elif self.mode in ("arxiv", "mr") and self._from_find:
             self.modes["find"]._back_to_find()
-        elif self.mode in ("arxiv", "mr") and self.modes["files"].came_from is not None:
-            self.modes["files"].back()
+        elif (back := self._return_mode()) is not None:
+            back.back()
+        elif self.modes["check"].opened is not None and self.mode == self.modes["check"].opened:
+            self.modes["check"].back()
         elif self.mode != "library":
             self.set_mode("library")
+        elif self.marked:
+            self.marked.clear()
+            self.notify("marks cleared", timeout=1.5)
+            self.refresh_list(stay=True)
         elif self.filter.active or self.sort is not None:
             self.filter, self.sort = flt.Filter(), None
             self.notify("filter and sort cleared", timeout=1.5)
@@ -604,6 +689,7 @@ class Main(Screen):
     def run_command(self, q: str):
         name, _, arg = q[1:].partition(" ")
         cmd = CMD_BY_NAME.get(name.lower())
+        picked = self.selected()
         if cmd is None:
             x = self.selected()
             if isinstance(x, Command):
@@ -616,6 +702,19 @@ class Main(Screen):
             self.input.value = ""
         self.refresh_list(keep=self._anchor)   # back to the list, with the previous selection
         n = cmd.name
+        if n == "check" and arg:                # /check <what> [args]: one of the review lists
+            sub, _, rest = arg.partition(" ")
+            c = CHECK_BY_NAME.get(sub.lower())
+            if c is None:
+                starts = [c for c in CHECKS if c.name.startswith(sub.lower())]
+                if isinstance(picked, Completion) and (picked.insert or "").startswith("/check "):
+                    c = CHECK_BY_NAME.get(picked.insert.split()[1])
+                elif len(starts) == 1:
+                    c = starts[0]
+            if c is None:
+                self.notify(f"/check {sub}: unknown; tab after /check lists the checks", severity="error")
+                return
+            n, arg = c.name, rest.strip()
         if n == "all":
             self.accept_all(arg)
         elif n == "groups":
@@ -626,6 +725,14 @@ class Main(Screen):
             self.modes["versions"].start_versions(arg)
         elif n == "mismatches":
             self.modes["mismatches"].start(arg)
+        elif n == "cites":
+            self.modes["cites"].start(arg)
+        elif n == "check":
+            self.modes["check"].start(arg)
+        elif n == "text":
+            if self.fulltext is not None and not self.fulltext.running:
+                self._fulltext_worker()             # pick up new PDFs first (fast when nothing changed)
+            self.set_mode("text", arg)
         elif n == "arxivids":
             self.modes["eprints"].start_eprints(arg)
         elif n == "download":
@@ -664,10 +771,16 @@ class Main(Screen):
             self.action_copy()
         elif n == "unlink":
             self.unlink_selected()
+        elif n == "export" and arg.split(" ")[0] == "marked":
+            self.export_marked(arg[len("marked"):].strip())
         elif n == "export":
             self.export()
+        elif n == "mark":
+            self.mark_command(arg)
         elif n == "reload":
             self.action_reload()
+        elif n == "undo":
+            self.action_undo()
         elif n == "help":
             self.app.push_screen(Help())
         elif n == "commit":
@@ -909,8 +1022,10 @@ class Main(Screen):
             return x
         if isinstance(x, tuple):
             return x[0]
-        if isinstance(x, Mismatch):
+        if isinstance(x, (Mismatch, Cited)):
             return self.core.bib.by_key.get(x.key)
+        if isinstance(x, TextHit) and x.keys:
+            return self.core.bib.by_key.get(x.keys[0])
         return None
 
     def action_open(self):
@@ -934,6 +1049,11 @@ class Main(Screen):
             open_external(viewer, url)
 
     def action_copy(self):
+        if self._use_marks():
+            keys = ",".join(self.marked)
+            self.app.copy_to_clipboard(keys)
+            self.notify(f"copied {len(self.marked)} keys: {_ellip(keys, 70)}", timeout=3)
+            return
         e = self._sel_entry()
         key = e.key if e else (self.selected().key if isinstance(self.selected(), Hit) else None)
         if key:
@@ -953,6 +1073,215 @@ class Main(Screen):
         self.after_change(keep=keep)
         return True
 
+    # marked entries ------------------------------------------------------------
+    def _use_marks(self) -> bool:
+        return bool(self.marked) and self.effective_mode == "library"
+
+    def _redraw_marks(self):
+        self.results.refresh()
+        self.update_hints()
+
+    def action_mark(self):
+        """^t: mark / unmark the selected entry and move to the next one."""
+        x = self.selected()
+        if self.effective_mode != "library" or not isinstance(x, Entry):
+            return
+        if x.key in self.marked:
+            del self.marked[x.key]
+        else:
+            self.marked[x.key] = None
+        self.results.move(1)
+        self._redraw_marks()
+
+    def action_mark_move(self, d: int):
+        """shift+↓ / shift+↑: mark the selected entry and the next / previous one."""
+        x = self.selected()
+        if self.effective_mode != "library" or not isinstance(x, Entry):
+            self.results.move(d)
+            return
+        self.marked[x.key] = None
+        self.results.move(d)
+        y = self.selected()
+        if isinstance(y, Entry):
+            self.marked[y.key] = None
+        self._redraw_marks()
+
+    def mark_command(self, arg: str):
+        """/mark <words>: mark the entries matching the words (and the active /filter);
+        /mark all: all entries the filter lets through; /mark none: unmark all."""
+        arg = arg.strip()
+        if arg == "none":
+            self.marked.clear()
+        else:
+            if self.mode != "library":
+                self.set_mode("library")
+            q = "" if arg in ("all", "") else arg
+            for e in self.core.search(q, limit=1_000_000, flt=self.filter, sort=self.sort)[0]:
+                self.marked[e.key] = None
+        self.notify(f"{len(self.marked)} marked", timeout=1.5)
+        self.refresh_list(stay=True)
+
+    def _marked_entries(self) -> list[Entry]:
+        by = self.core.bib.by_key
+        return [by[k] for k in self.marked if k in by]
+
+    def groups_marked(self):
+        """^g with marked entries: add all of them to a group, or remove all from it."""
+        es = self._marked_entries()
+        have = {g: sum(1 for e in es if latex.normalize(g) in {latex.normalize(x) for x in flt.groups_of(e)})
+                for g in self.core.groups}
+        everything = sorted(self.core.groups, key=lambda g: (-have.get(g, 0), -self.core.groups[g], g))
+        initial = [("group", g) for g in everything]
+
+        def filt(q):
+            qn = latex.normalize(q.strip())
+            rows = [("group", g) for g in everything if qn in latex.normalize(g)]
+            if q.strip() and qn not in {latex.normalize(g) for g in everything}:
+                rows.append(("new", q.strip()))
+            return rows
+
+        def render(item, width=0):
+            kind, g = item
+            t = Text(no_wrap=True, overflow="ellipsis")
+            if kind == "new":
+                t.append("  + new group  ", style=f"bold {CORAL}")
+                t.append(g, style="bold")
+                return t
+            n = have.get(g, 0)
+            t.append("✓ " if n == len(es) else ("◐ " if n else "  "), style=f"bold {GREEN}")
+            t.append(g, style="bold" if n == len(es) else "")
+            t.append(f"  {n} of {len(es)} marked" if n else "", style=MUTED)
+            return t
+
+        def done(item):
+            if item is None:
+                return
+            _, g = item
+            gn = latex.normalize(g)
+            remove = have.get(g, 0) == len(es)
+            changes = {}
+            for e in es:
+                mine = flt.groups_of(e)
+                inside = gn in {latex.normalize(x) for x in mine}
+                if remove and inside:
+                    changes[e.key] = [x for x in mine if latex.normalize(x) != gn]
+                elif not remove and not inside:
+                    changes[e.key] = mine + [g]
+            if not changes:
+                return
+            if self._safely(lambda: self.core.set_groups_many(changes)):
+                self.notify(f"{len(changes)} entries {'removed from' if remove else 'added to'} {g}", timeout=3)
+                self.after_change()
+
+        sub = Text.assemble((f"{len(es)} marked entries", f"bold {CORAL}"),
+                            ("\n⏎ adds them all to the group (or removes them all if all are in it) · "
+                             "type a new name to create one · esc closes", MUTED))
+        self.app.push_screen(Picker("Groups of the marked entries", sub, initial, filt, render), done)
+
+    def delete_marked(self):
+        es = self._marked_entries()
+        body = Text()
+        for e in es[:30]:
+            body.append(f"{e.key:<18} ", style=CORAL)
+            body.append(f"{_ellip(e.title, 70)}\n", style=MUTED)
+        if len(es) > 30:
+            body.append(f"… and {len(es) - 30} more\n", style=MUTED)
+        body.append("\n^z undoes it (the entries; trashed PDFs stay in the trash).", style=MUTED)
+
+        def done(c):
+            if c is None:
+                return
+            keys = [e.key for e in es]
+
+            def finish(results, errs):
+                if errs:
+                    self.notify(errs[0][1], title="delete", severity="error", timeout=8)
+                    return
+                trashed = results[0][1] if results else []
+                self.marked.clear()
+                self.notify(f"deleted {len(keys)} entries" + (f", {len(trashed)} PDFs to the trash" if trashed else ""),
+                            title="papers.bib", timeout=5)
+                self.after_change()
+            self.busy_msg = f"Deleting {len(keys)} entries…"
+            self._bulk_worker("Deleting", [keys], lambda ks: self.core.delete_many(ks, trash_files=c == "trash"),
+                              finish)
+        self.app.push_screen(Choice(f"Delete {len(es)} marked entries?", body,
+                                    [("Delete the entries, keep their PDFs", "keep"),
+                                     ("Delete the entries and move their PDFs to the trash", "trash"),
+                                     ("Cancel", None)], default=2), done)
+
+    def download_marked(self):
+        todo = [e for e in self._marked_entries() if self.core.status.get(e.key) != "ok"]
+        if not todo:
+            self.notify("all marked entries have a PDF", timeout=2)
+            return
+
+        def finish(done, errs):
+            for e, _ in done:
+                self.marked.pop(e.key, None)
+            self.notify(f"downloaded {len(done)} PDFs"
+                        + (f" · {len(errs)} failed (still marked; ^d on one shows more options): "
+                           f"{errs[0][0].key}: {errs[0][1]}" if errs else ""),
+                        title="download", severity="warning" if errs else "information", timeout=10)
+            self.after_change()
+        self._bulk("Downloading", todo, lambda e: self.core.download_for_entry(e.key, self._find_arxiv), finish)
+
+    def export_marked(self, path: str):
+        """/export marked FILE: the marked entries, cleaned like the export, into FILE."""
+        from . import cites
+        if not self.marked:
+            self.notify("no entries marked (^t marks one, /mark all marks the shown ones)", severity="warning")
+            return
+        if not path:
+            self.notify("usage: /export marked FILE.bib", severity="warning")
+            return
+        path = os.path.abspath(os.path.expanduser(path))
+        if not path.endswith(".bib"):
+            path += ".bib"
+        proj = cites.Project(f"{len(self.marked)} marked entries", path,
+                             [cites.Cited(k, True) for k in self.marked])
+
+        def write(ok=True):
+            if not ok:
+                return
+            try:
+                n = self.core.write_cites(proj)
+            except Exception as ex:  # noqa: BLE001
+                self.notify(str(ex), title="export", severity="error", timeout=8)
+                return
+            self.notify(f"{path}: {n} entries", title="export", timeout=5)
+        if not cites.is_generated(path):
+            self.app.push_screen(Choice("Overwrite this file?", Text(path + "\nexists and was not written by bibrb.",
+                                                                    style=YELLOW),
+                                        [("Overwrite", True), ("Cancel", False)], default=1), write)
+            return
+        write()
+
+    def action_undo(self):
+        """^z: put papers.bib back as it was before the last change (asks first)."""
+        steps = self.core.undo_stack
+        if not steps:
+            self.notify("nothing to undo in this session", timeout=2)
+            return
+        body = Text()
+        body.append(steps[-1].label + "\n\n", style=f"bold {CORAL}")
+        body.append("papers.bib goes back to how it was before this change. Files that were moved, "
+                    "downloaded or put in the trash stay where they are."
+                    + (f"\n\n{len(steps) - 1} earlier change{'s' if len(steps) != 2 else ''} can be undone after this."
+                       if len(steps) > 1 else ""), style=MUTED)
+
+        def done(ok):
+            if not ok:
+                return
+            try:
+                label = self.core.undo()
+            except (ConflictError, BusyError, ValueError) as ex:
+                self.notify(str(ex), title="undo", severity="error", timeout=8)
+                return
+            self.after_change()
+            self.notify(f"undone: {label}", title="papers.bib", timeout=4)
+        self.app.push_screen(Choice("Undo the last change?", body, [("Undo", True), ("Cancel", False)]), done)
+
     def action_reload(self):
         try:
             self.core.refresh(rescan=True)
@@ -971,12 +1300,28 @@ class Main(Screen):
     def open_external(self, viewer: str, target: str):
         open_external(viewer, target)
 
+    def open_at_page(self, path: str, page: int):
+        """Open a PDF at a page (config page_viewer, else evince); without such a viewer, just open it."""
+        cmd = page_command(self.core.cfg.page_viewer, path, page)
+        if cmd is None:
+            self.open_external(self.core.cfg.viewer, path)
+            self.notify(f"opened {os.path.basename(path)}: go to p. {page} (set page_viewer in the config to "
+                        "open at the page)", timeout=5)
+            return
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError as ex:
+            self.notify(f"{cmd[0]}: {ex}", title="page_viewer", severity="error", timeout=6)
+
     def after_change(self, keep=None):
         """Refresh after a change: select `keep` if given, otherwise stay where we are (if the
-        selected row went away, e.g. a linked document in /identify, the next one is selected)."""
+        selected row went away, e.g. a linked document in /check identify, the next one is selected)."""
         self._cand_cache.clear()
         self._file_cand_cache.clear()
         self._dup_cache.clear()
+        for k in [k for k in self.marked if k not in self.core.bib.by_key]:
+            del self.marked[k]
         self.update_header()
         if keep is None:
             self.refresh_list(stay=True)
@@ -987,8 +1332,11 @@ class Main(Screen):
     def action_link(self):
         e = self._sel_entry()
         if e is None:
-            if isinstance(self.selected(), DocFile):
-                self.modes["files"].pick_entry_for_file(self.selected())
+            x = self.selected()
+            if isinstance(x, TextHit) and x.rel in self.core.lib.by_rel:
+                x = self.core.lib.by_rel[x.rel]
+            if isinstance(x, DocFile):
+                self.modes["files"].pick_entry_for_file(x)
             return
         self.core.reload_if_changed()
         pool = self.core.unlinked_files()
@@ -1041,6 +1389,9 @@ class Main(Screen):
     # groups --------------------------------------------------------------------
     def action_groups(self, e: Entry | None = None):
         """^g: toggle the groups of the selected entry (reopens after each change; Esc closes)."""
+        if e is None and self._use_marks():
+            self.groups_marked()
+            return
         if e is None:
             x = self.selected() if self.effective_mode != "cmd" else None
             e = x if isinstance(x, Entry) else self._sel_entry()
@@ -1101,7 +1452,10 @@ class Main(Screen):
 
     # download a PDF for an entry ---------------------------------------------
     def action_download(self):
-        """^d: download the PDF of the selected entry (same as /download)."""
+        """^d: download the PDF of the selected entry (same as /download), or of all marked ones."""
+        if self._use_marks():
+            self.download_marked()
+            return
         if self.effective_mode == "library" and isinstance(self.selected(), Entry):
             self.download_entry()
 
@@ -1132,19 +1486,22 @@ class Main(Screen):
                          else f"Downloading the arXiv version of {key}…")
         self._download_worker(key, source)
 
+    @staticmethod
+    def _find_arxiv(e: Entry) -> str:
+        """The arXiv id of an entry without one, by searching arXiv for the same paper."""
+        from .lookup import same_paper, _sig_words, query
+        from .sources import Hit as _Hit
+        me = _Hit("bib", e.key, e.title, e.authors, e.year)
+        au = latex.strip_accents(e.last_names[0]).split()[-1] if e.last_names else ""
+        for h in arxiv.search(query(au, _sig_words(e.title, 6), "arxiv"))[0]:
+            if same_paper(h, me):
+                return h.arxiv
+        return ""
+
     @work(thread=True, exclusive=True, group="download")
     def _download_worker(self, key: str, source: str):
-        def find_arxiv(e: Entry) -> str:
-            from .lookup import same_paper, _sig_words, query
-            from .sources import Hit as _Hit
-            me = _Hit("bib", e.key, e.title, e.authors, e.year)
-            au = latex.strip_accents(e.last_names[0]).split()[-1] if e.last_names else ""
-            for h in arxiv.search(query(au, _sig_words(e.title, 6), "arxiv"))[0]:
-                if same_paper(h, me):
-                    return h.arxiv
-            return ""
         try:
-            rel, url = self.core.download_pdf(key, source, find_arxiv, replace=key in self._replacing)
+            rel, url = self.core.download_pdf(key, source, self._find_arxiv, replace=key in self._replacing)
             err = None
         except Exception as ex:  # noqa: BLE001
             rel, url, err = "", "", friendly_error(ex)
@@ -1320,6 +1677,9 @@ class Main(Screen):
             return
         if self.effective_mode == "cmd":
             return
+        if self._use_marks():
+            self.delete_marked()
+            return
         x = self.selected()
         by = self.core.bib.by_key
         if isinstance(x, DupGroup):
@@ -1484,7 +1844,7 @@ class Main(Screen):
             elif isinstance(sel, DocFile):
                 arg = Core.query_for_file(sel, source)
         pending = sel if isinstance(sel, DocFile) else None
-        # started from /unlinked: come back there afterwards
+        # started from /check unlinked: come back there afterwards
         self.modes["files"].came_from = ((pending.rel, self.results.cursor or 0)
                                          if pending is not None and self.mode == "files" else None)
         self.set_mode(source, arg)
@@ -1611,8 +1971,8 @@ class Main(Screen):
             self.modes["find"]._drop_proposal(self._find_current)
             self._find_current = None
             return
-        if self.modes["files"].came_from is not None and self.mode in ("arxiv", "mr"):
-            self.modes["files"].back()
+        if (back := self._return_mode()) is not None:
+            back.back()
             return
         self.saved_input["library"] = key
         self.set_mode("library", key)

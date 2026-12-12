@@ -1,4 +1,4 @@
-"""The /arxivids list (see base.py for the interface)."""
+"""The /check arxivids list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .base import ReviewMode, background
 
 
 class EprintsMode(ReviewMode):
-    """/arxivids: missing arXiv ids, from MathSciNet and then an arXiv search."""
+    """/check arxivids: missing arXiv ids, from MathSciNet and then an arXiv search."""
     name = "eprints"
     label = "arXiv ids"
     placeholder = "Filter entries"

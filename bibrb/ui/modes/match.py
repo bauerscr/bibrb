@@ -1,4 +1,4 @@
-"""The /autolink list (see base.py for the interface)."""
+"""The /check autolink list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .base import Mode, background
 
 
 class MatchMode(Mode):
-    """/autolink: suggested links between entries without a file and unlinked documents.
+    """/check autolink: suggested links between entries without a file and unlinked documents.
     Rows are (entry, document, score) tuples."""
     name = "match"
     label = "autolink"

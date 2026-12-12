@@ -22,6 +22,7 @@ papers_dir  = "papers"                 # where downloaded arXiv PDFs go
 export_file   = "all.bib"              # relative to library (or absolute)
 index_file    = ".bibrb/index.json"    # search index for the iPad app, written by /export ("" = off)
 export_on_quit = true                  # when quitting after changes: /export, then offer commit + push
+fulltext      = true                   # index the text of all PDFs (in ~/.cache/bibrb) for /text
 git_pull_on_start = true               # on start, pull new commits of the bib file's repo in the background
 # shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
 # export_run = "cp all.bib papers-f.bib"
@@ -40,6 +41,8 @@ export_replace = [
   ['\\_', '_'],
 ]
 viewer      = "xdg-open"
+page_viewer = ""                         # open a PDF at a page (/text), e.g. "evince --page-index={page} {file}";
+                                         # "" = evince if installed, else the viewer without a page
 downloads_dir = "~/Downloads"          # where the browser saves; /download picks PDFs up from here
 # editor    = "nvim"                   # default: $VISUAL / $EDITOR / vi
 # MathSciNet full search needs a subscription; access is by IP address, so it works on a
@@ -47,7 +50,7 @@ downloads_dir = "~/Downloads"          # where the browser saves; /download pick
 # to the free MR Lookup (max 3 hits).
 mathscinet_ipv4 = true     # talk to MathSciNet over IPv4 (sshuttle tunnels only IPv4)
 mathscinet_cookie = ""     # set by `bibrb --mathscinet-login` (AMS remote-access pairing)
-# /journals recommends ISO 4 journal abbreviations; list spellings you prefer instead:
+# /check journals recommends ISO 4 journal abbreviations; list spellings you prefer instead:
 # journal_names = ["Comm. Math. Phys.", "J. Phys. A"]
 """
 
@@ -63,6 +66,7 @@ class Config:
     export_file: str = "all.bib"
     export_run: str = ""                   # shell command run after the export
     index_file: str = ".bibrb/index.json"  # index for companion apps, written by /export ("" = off)
+    fulltext: bool = True                  # full-text index of the PDFs (cache folder) for /text
     export_on_quit: bool = True
     git_pull_on_start: bool = True
     export_abbreviate_names: bool = True
@@ -70,6 +74,7 @@ class Config:
     export_drop_fields: list[str] = field(default_factory=lambda: list(DROP_FIELDS))
     export_replace: list[list[str]] = field(default_factory=lambda: [list(r) for r in REPLACE])
     viewer: str = "xdg-open"
+    page_viewer: str = ""                  # command with {page} and {file}; "" = evince if installed
     downloads_dir: str = "~/Downloads"
     editor: str = ""
     mathscinet_cookie: str = ""

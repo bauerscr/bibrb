@@ -57,8 +57,8 @@ class Mode:
         return False
 
     def accept_all(self, arg: str):
-        self.main.notify("/all works in the review lists: /autolink, /identify, /duplicates, /arxivids, "
-                         "/published, /updates", timeout=5)
+        self.main.notify("/all works in the review lists: /check autolink, /check identify, /check duplicates, /check arxivids, "
+                         "/check published, /check updates", timeout=5)
 
     def open(self, x) -> bool:
         return False

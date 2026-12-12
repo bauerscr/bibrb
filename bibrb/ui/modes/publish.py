@@ -1,4 +1,4 @@
-"""The /published list (^p) (see base.py for the interface)."""
+"""The /check published list (^p) (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .base import ReviewMode, background
 
 
 class PublishMode(ReviewMode):
-    """/published (^p): published versions (MathSciNet) of arXiv preprints."""
+    """/check published (^p): published versions (MathSciNet) of arXiv preprints."""
     name = "publish"
     label = "published"
     placeholder = "Filter entries"

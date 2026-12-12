@@ -5,7 +5,7 @@ from bibrb.app import BibApp
 from bibrb.config import Config
 from bibrb.core import Core
 from bibrb.mismatches import Checker
-from bibrb.ui.modes import mismatches as mm_mode
+from bibrb import mismatches as mm_mod
 
 BIB = r"""@Article{A,
   author = {Doe, Jane and Roe, Rick},
@@ -74,7 +74,7 @@ def test_checker(tmp_path):
 def test_mismatches_list(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     c = make(tmp_path)
-    monkeypatch.setattr(mm_mode, "read_pages", lambda path, pages=2: TEXT[path.rsplit("/", 1)[-1]])
+    monkeypatch.setattr(mm_mod, "read_pages", lambda path, pages=2: TEXT[path.rsplit("/", 1)[-1]])
 
     async def until(app, pilot, name):
         for _ in range(30):

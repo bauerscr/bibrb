@@ -299,6 +299,7 @@ class BibFile:
         self.text = ""
         self.stamp: tuple = ()
         self._backed_up = False
+        self.write_log: list[str] | None = None    # texts before each write (for undo), when recording
         self.load()
 
     # ------------------------------------------------------------------ io
@@ -331,6 +332,8 @@ class BibFile:
 
     def _write_text(self, text: str):
         """Write `text` atomically (temp file in the same folder, fsync, rename); .bak once per session."""
+        if self.write_log is not None:
+            self.write_log.append(self.text)
         if not self._backed_up:
             shutil.copy2(self.path, self.path + ".bak")
             self._backed_up = True

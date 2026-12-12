@@ -1,4 +1,4 @@
-"""The /duplicates list (see base.py for the interface)."""
+"""The /check duplicates list (see base.py for the interface)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .base import Mode, background
 
 
 class DupsMode(Mode):
-    """/duplicates: groups of entries that look like the same paper."""
+    """/check duplicates: groups of entries that look like the same paper."""
     name = "dups"
     label = "duplicates"
     placeholder = "Filter groups"

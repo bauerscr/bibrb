@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import SwiftUI
 
 /// The library folder (chosen once, remembered as a bookmark) and its index.
@@ -17,10 +18,17 @@ final class LibraryStore: ObservableObject {
     }
     @Published var tokens: [FilterToken] = []
     @Published var previewURL: URL? = nil              // shown with Quick Look
+    @Published var scope: SearchScope = .papers
+    @Published var pageView: PageView? = nil            // a PDF opened at a page (full-text hits)
+    @Published private(set) var textIndex: FullTextIndex? = nil
+    private var textIndexDate: Date? = nil
+    private var textCache: (query: String, hits: [TextHit]) = ("", [])
+    private var snippetCache: [String: Snippet] = [:]
     @Published private(set) var recents: [String] = UserDefaults.standard.stringArray(forKey: "recentKeys") ?? []
 
     // derived from the index when it is loaded
     private(set) var byKey: [String: BibEntry] = [:]
+    private var entriesByFile: [String: [BibEntry]] = [:]
     private var folderCounts: [NamedCount] = [], folderCountsPDF: [NamedCount] = []
     private var groupCounts: [NamedCount] = [], groupCountsPDF: [NamedCount] = []
     private var totalPDF = 0
@@ -31,6 +39,7 @@ final class LibraryStore: ObservableObject {
     private var indexDate: Date? = nil
 
     static let indexPath = ".bibrb/index.json"
+    static let textIndexPath = ".bibrb/fulltext.sqlite"
 
     init() {
         restoreFolder()
@@ -90,6 +99,10 @@ final class LibraryStore: ObservableObject {
 
     private func rebuildDerived(_ idx: LibraryIndex) {
         byKey = Dictionary(idx.entries.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        entriesByFile = [:]
+        for e in idx.entries {
+            for rel in e.files { entriesByFile[rel, default: []].append(e) }
+        }
         var f: [String: Int] = [:], g: [String: Int] = [:], fp: [String: Int] = [:], gp: [String: Int] = [:]
         var a: [String: (name: String, count: Int)] = [:]
         for e in idx.entries {
@@ -119,6 +132,67 @@ final class LibraryStore: ObservableObject {
         journalCounts = idx.journals.map { NamedCount(name: $0.key, count: $0.value) }.sorted(by: byCount)
         authorCounts = a.map { (token: $0.key, name: $0.value.name, count: $0.value.count) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+    }
+
+    // MARK: full text
+
+    /// Open `.bibrb/fulltext.sqlite` (written by /export) when it is new or changed.
+    func loadTextIndex() {
+        guard let url = fileURL(Self.textIndexPath) else { return }
+        let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        if date == nil {
+            textIndex = nil
+            textIndexDate = nil
+            return
+        }
+        if date == textIndexDate, textIndex != nil { return }
+        textIndex = FullTextIndex(url: url)
+        textIndexDate = date
+        textCache = ("", [])
+        snippetCache = [:]
+    }
+
+    /// Full-text hits for the search text, limited by the sidebar (folder, group, recent) and the tokens.
+    var textResults: [TextHit] {
+        guard let textIndex else { return [] }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty { return [] }
+        if textCache.query != q { textCache = (q, textIndex.search(q)) }
+        return textCache.hits.filter { hit in
+            let es = entriesByFile[hit.rel] ?? []
+            switch shelf ?? .all {
+            case .all: break
+            case .recent: if !es.contains(where: { recents.contains($0.key) }) { return false }
+            case .folder(let f): if !hit.rel.hasPrefix(f + "/") { return false }
+            case .group(let g): if !es.contains(where: { $0.groups.contains(g) }) { return false }
+            }
+            return tokens.isEmpty || es.contains { e in tokens.allSatisfy { $0.matches(e) } }
+        }
+    }
+
+    func entry(for hit: TextHit) -> BibEntry? { entriesByFile[hit.rel]?.first }
+
+    /// Open a document at the first page of a hit, with the words highlighted.
+    func open(_ hit: TextHit, page: Int? = nil) {
+        guard fileExists(hit.rel), let url = fileURL(hit.rel) else { return }
+        if let e = entry(for: hit) { noteRecent(e.key) }
+        let words = FullTextIndex.terms(query).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        pageView = PageView(url: url, title: entry(for: hit)?.title ?? (hit.rel as NSString).lastPathComponent,
+                            pages: hit.pages, start: page ?? hit.pages.first ?? 1, words: words)
+    }
+
+    func cachedSnippet(_ hit: TextHit) -> Snippet? { snippetCache[hit.rel + "|" + textCache.query] }
+
+    /// The passage on the first matching page (PDFKit, off the main thread).
+    func loadSnippet(_ hit: TextHit) async {
+        let key = hit.rel + "|" + textCache.query
+        guard snippetCache[key] == nil, let url = fileURL(hit.rel), let page = hit.pages.first else { return }
+        let words = FullTextIndex.terms(textCache.query).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        let found = await Task.detached(priority: .utility) { () -> Snippet? in
+            guard let doc = PDFDocument(url: url), let text = doc.page(at: page - 1)?.string else { return nil }
+            return Snippet.find(in: text, words: words, page: page)
+        }.value
+        if let found { snippetCache[key] = found; objectWillChange.send() }
     }
 
     // MARK: documents
@@ -205,6 +279,7 @@ final class LibraryStore: ObservableObject {
         let indexPath = Self.indexPath
         let url = folder.appendingPathComponent(indexPath)
         let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        loadTextIndex()                      // the full-text index may have changed on its own
         if !force, date != nil, date == indexDate { return }
         loading = true
         Task.detached(priority: .userInitiated) {
@@ -221,6 +296,7 @@ final class LibraryStore: ObservableObject {
                 case .success(let idx):
                     self.rebuildDerived(idx)
                     self.index = idx
+                    self.loadTextIndex()
                     self.indexDate = date
                     self.problem = nil
                 case .failure(let error):

@@ -72,3 +72,38 @@ def test_focus_stays_in_prompt(tmp_path):
         await pilot.pause(0.1)
         assert scr.input.value == "Title 2" and scr.items[0].key == "K2"
     run(tmp_path, script)
+
+
+def test_command_menu_is_grouped(tmp_path):
+    from bibrb.ui.commands import GROUPS, Command, CommandGroup
+
+    async def script(app, scr, pilot):
+        await pilot.press("/")
+        await pilot.pause(0.1)
+        heads = [x.title for x in scr.items if isinstance(x, CommandGroup)]
+        assert heads == GROUPS
+        assert "as" not in [x.name for x in scr.items if isinstance(x, Command)]     # journals list only
+        assert isinstance(scr.selected(), Command)          # never on a heading
+        scr.results.cursor = 0                              # a heading: the cursor moves on
+        assert isinstance(scr.selected(), Command)
+        rows = scr.items
+        i = rows.index(next(c for c in rows if isinstance(c, Command) and c.group == "Selected entry"))
+        scr.results.cursor = i
+        await pilot.press("up")                             # over the "Selected entry" heading
+        assert scr.selected().group == "List"
+        await pilot.press(*"co")
+        await pilot.pause(0.1)
+        assert [x.title for x in scr.items if isinstance(x, CommandGroup)] == ["Selected entry", "Library"]
+        await pilot.press(*"mmit")
+        await pilot.pause(0.1)
+        assert scr.selected().name == "commit"
+        await pilot.press("ctrl+a", "ctrl+k")
+        await pilot.press(*"/copy")
+        await pilot.pause(0.1)
+        assert scr.selected().name == "copy"                # an exact name is selected
+        await pilot.press("ctrl+a", "ctrl+k")
+        scr.set_mode("journals", "")
+        await pilot.press(*"/a")
+        await pilot.pause(0.1)
+        assert "as" in [x.name for x in scr.items if isinstance(x, Command)]
+    run(tmp_path, script)
