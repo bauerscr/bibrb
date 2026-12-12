@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
-import tempfile
 import threading
 import time
 
@@ -18,43 +16,43 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
-from . import config as configmod
-from . import latex
-from .bibfile import BibParseError, Entry
-from .core import BusyError, ConflictError, Core
-from .journals import Group as JGroup
-from . import eprints as ep
-from . import publish as pub
-from . import versions as vers
-from .duplicates import DupGroup
-from .lookup import Proposal
-from . import filters as flt
-from .pdfs import DocFile
-from .sources import Hit, friendly_error
-from .sources import arxiv
-from .widgets import VList
-
-from .ui.commands import (CHECK_BY_NAME, CHECKS, CMD_BY_NAME, MODE_LABEL, PLACEHOLDER, Command, CommandGroup,
-                          Completion, menu)
-from .ui.dialogs import Choice, Help, Picker
-from .ui.modes.files import FilesMode
 from .ui.modes.base import Mode
-from .ui.modes.find import FindMode
-from .ui.modes.match import MatchMode
-from .ui.modes.journals import JournalsMode
-from .ui.modes.dups import DupsMode
-from .ui.modes.publish import PublishMode
-from .ui.modes.eprints import EprintsMode
-from .ui.modes.versions import VersionsMode
-from .ui.modes.mismatches import MismatchesMode
-from .ui.modes.cites import CitesMode
 from .ui.modes.check import CheckMode, CheckRow
+from .ui.modes.cites import CitesMode
+from .ui.modes.dups import DupsMode
+from .ui.modes.eprints import EprintsMode
+from .ui.modes.files import FilesMode
+from .ui.modes.find import FindMode
+from .ui.modes.history import HistoryMode
+from .ui.modes.journals import JournalsMode
+from .ui.modes.match import MatchMode
+from .ui.modes.mismatches import MismatchesMode
+from .ui.modes.publish import PublishMode
 from .ui.modes.text import TextHit, TextMode
-from .fulltext import FullText, default_path as fulltext_path
+from .ui.modes.versions import VersionsMode
+from .ui.commands import (menu, CHECK_BY_NAME, CHECKS, CMD_BY_NAME, Command, CommandGroup, Completion,
+                          MODE_LABEL, PLACEHOLDER)
+from .ui.dialogs import Choice, Help
+from .ui.downloads import DownloadsMixin
+from .ui.entry import EntryMixin
+from .ui.marks import MarksMixin
+from .ui.online import OnlineMixin
+from .ui.style import (_ellip, bib_highlight, open_external, page_command, BLUE, CORAL, GREEN, MUTED, RED,
+                       SPINNER, THEME, YELLOW)
+from .ui.sync import POLL_SECONDS, SyncMixin
+from . import config as configmod, eprints as ep, filters as flt, latex, publish as pub, versions as vers
+from .bibfile import Entry
 from .cites import Cited
+from .core import BusyError, ConflictError, Core
+from .duplicates import DupGroup
+from .fulltext import default_path as fulltext_path, FullText
+from .history import Version
+from .journals import Group as JGroup
+from .lookup import Proposal
 from .mismatches import Mismatch
-from .ui.style import (BLUE, CORAL, GREEN, MUTED, RED, SPINNER, THEME, YELLOW, _ellip, bib_highlight,
-                       open_external, page_command)
+from .pdfs import DocFile
+from .sources import friendly_error, Hit
+from .widgets import VList
 
 # ═════════════════════════════════════════════════════════════════ main
 def _mode_attr(mode: str, attr: str):
@@ -66,7 +64,7 @@ def _mode_attr(mode: str, attr: str):
 RETURNING = ("files", "cites")        # lists that /mr and /arxiv searches return to
 
 
-class Main(Screen):
+class Main(SyncMixin, DownloadsMixin, OnlineMixin, MarksMixin, EntryMixin, Screen):
     BINDINGS = [
         Binding("up", "move(-1)", show=False, priority=True),
         Binding("down", "move(1)", show=False, priority=True),
@@ -89,6 +87,7 @@ class Main(Screen):
         Binding("ctrl+g", "groups", show=False, priority=True),
         Binding("ctrl+z", "undo", show=False, priority=True),
         Binding("ctrl+t", "mark", show=False, priority=True),
+        Binding("ctrl+n", "new_documents", show=False, priority=True),
         Binding("shift+down", "mark_move(1)", show=False, priority=True),
         Binding("shift+up", "mark_move(-1)", show=False, priority=True),
     ]
@@ -128,6 +127,7 @@ class Main(Screen):
         self.modes["cites"] = CitesMode(self)
         self.modes["check"] = CheckMode(self)
         self.modes["text"] = TextMode(self)
+        self.modes["history"] = HistoryMode(self)
         self.fulltext: FullText | None = None      # full-text index of the PDFs (/text)
         self._ft_stop = threading.Event()
         self.mode = "library"
@@ -174,7 +174,14 @@ class Main(Screen):
     def on_mount(self):
         self.query_one(Input).focus()
         self.set_interval(0.1, self._tick)
+        self.core.msn.on_access_change = self._msn_access_from_thread
+        self._msn_probe_worker()
         self._warm_worker()
+        self.new_docs: list[str] = []            # new unlinked documents noticed (^n looks them up)
+        self._folder_snap: dict[str, int] | None = None
+        self._folder_candidates: dict[str, int] = {}
+        if self.core.cfg.watch_folders:
+            self.set_interval(POLL_SECONDS, self._poll_folders)
         self.update_header()
         self.set_mode("library")
         if self.core.repo:
@@ -182,6 +189,10 @@ class Main(Screen):
         if self.core.bib.errors:
             self.notify(f"{len(self.core.bib.errors)} entries could not be parsed: {self.core.bib.errors[0]}",
                         severity="warning", timeout=10)
+
+    # new documents in the library folders --------------------------------------
+
+    # MathSciNet access -----------------------------------------------------------
 
     @work(thread=True, group="warm")
     def _warm_worker(self):
@@ -239,6 +250,11 @@ class Main(Screen):
             dirty = self.core.git_dirty()
             t.append("  ·  ", style=MUTED)
             t.append("⎇ uncommitted" if dirty else "⎇ committed", style=YELLOW if dirty else MUTED)
+        access = self.core.msn.access
+        if access:
+            t.append("  ·  ", style=MUTED)
+            t.append(*{"ok": ("MathSciNet ✓", MUTED), "expired": ("MathSciNet: pairing expired", RED),
+                       "none": ("MathSciNet: no access", YELLOW), "offline": ("offline", YELLOW)}[access])
         self.query_one("#header", Static).update(t)
 
     def completions(self, q: str) -> list[Completion]:
@@ -369,6 +385,8 @@ class Main(Screen):
             return ("chk", x.id)
         if isinstance(x, TextHit):
             return ("txt", x.rel)
+        if isinstance(x, Version):
+            return ("v", x.sha)
         if isinstance(x, DupGroup):
             return ("d", tuple(x.keys))
         if isinstance(x, JGroup):
@@ -729,6 +747,8 @@ class Main(Screen):
             self.modes["cites"].start(arg)
         elif n == "check":
             self.modes["check"].start(arg)
+        elif n == "history":
+            self.modes["history"].start(arg)
         elif n == "text":
             if self.fulltext is not None and not self.fulltext.running:
                 self._fulltext_worker()             # pick up new PDFs first (fast when nothing changed)
@@ -791,160 +811,6 @@ class Main(Screen):
             self.request_quit()
 
     # git -----------------------------------------------------------------
-    def _git_body(self, message: str) -> Text:
-        t = Text()
-        repo = self.core.repo
-        t.append(f"{repo.top.replace(os.path.expanduser('~'), '~')}", style=BLUE)
-        info = repo.branch_info()
-        if info:
-            t.append(f"  ({info})", style=MUTED)
-        t.append("\n\n")
-        for p in self.core.git_dirty():
-            t.append("M ", style=YELLOW)
-            t.append(os.path.relpath(p, repo.top) + "\n")
-        t.append("\n" + message + "\n", style="")
-        return t
-
-    def commit_dialog(self, message: str = ""):
-        if not self.core.repo:
-            self.notify(f"{self.core.cfg.bibpath} is not in a git repository "
-                        "(set bibfile in the config to a file inside a repo)", severity="warning", timeout=6)
-            return
-        if not self.core.git_dirty():
-            self.notify("nothing to commit", timeout=2)
-            return
-        msg = message or self.core.commit_message()
-        self.app.push_screen(
-            Choice("Commit to git", self._git_body(msg),
-                   [("Commit and push", "push"), ("Commit only", "commit"), ("Cancel", None)]),
-            lambda c: c and self._run_git(msg, push=(c == "push"), quit_after=False))
-
-    @work(thread=True, exclusive=True, group="git-check")
-    def _remote_check_worker(self):
-        """On start: fetch; if the remote is ahead, pull right away (git_pull_on_start), unless the
-        bib file has uncommitted changes here."""
-        n = self.core.git_behind()
-        if not n:
-            return
-        if not self.core.cfg.git_pull_on_start or self.core.git_dirty():
-            self.app.call_from_thread(self._offer_pull, n)
-            return
-        try:
-            ok, out = self.core.pull()
-        except Exception as ex:  # noqa: BLE001
-            ok, out = False, str(ex)
-        self.app.call_from_thread(self._pulled_on_start, n, ok, out)
-
-    def _pulled_on_start(self, n: int, ok: bool, out: str):
-        if ok:
-            self.after_change(keep=self._sel_key())
-            self.notify(f"pulled {n} new commit{'s' if n != 1 else ''} from the remote", title="git", timeout=5)
-        else:
-            self.notify(out, title="git pull", severity="error", timeout=12)
-
-    def _offer_pull(self, n: int):
-        name = os.path.basename(self.core.bib.path)
-        if self.core.git_dirty():
-            self.notify(f"the remote has {n} new commit(s), but {name} has uncommitted changes here: "
-                        "/commit, then /pull", title="git", severity="warning", timeout=12)
-            return
-        self.app.push_screen(
-            Choice(f"{name} is {n} commit(s) behind the remote",
-                   Text("Changes were pushed from another machine. Pull them before editing,\n"
-                        "so you don't work on a stale file.", style=MUTED),
-                   [("Pull now", True), ("Not now", False)]),
-            lambda ok: ok and self.start_pull())
-
-    def start_pull(self):
-        if not self.core.repo:
-            self.notify("not in a git repository", severity="warning")
-            return
-        self.busy_msg = "Pulling…"
-        self._pull_worker()
-
-    @work(thread=True, exclusive=True, group="git")
-    def _pull_worker(self):
-        try:
-            ok, out = self.core.pull()
-        except Exception as ex:  # noqa: BLE001
-            ok, out = False, str(ex)
-        self.app.call_from_thread(self._pull_done, ok, out)
-
-    def _pull_done(self, ok: bool, out: str):
-        self.busy_msg = ""
-        self.after_change(keep=self._sel_key())
-        self.notify(out, title="git pull", severity="information" if ok else "error", timeout=6 if ok else 12)
-
-    def request_quit(self):
-        """Quit; first /export if the bib file changed (export_on_quit), then offer to commit /
-        push uncommitted changes, so the commit includes the fresh export."""
-        if self.core.cfg.export_on_quit and not self._quit_exported and self.core.needs_export():
-            self._quit_exported = True
-            self.busy_msg = "Exporting before quitting…"
-            self._quit_export_worker()
-            return
-        if not self.core.repo or not self.core.git_dirty():
-            self.app.exit()
-            return
-        msg = self.core.commit_message()
-
-        def done(c):
-            if c is None:
-                return
-            if c == "quit":
-                self.app.exit()
-            else:
-                self._run_git(msg, push=(c == "push"), quit_after=True)
-        self.app.push_screen(
-            Choice(f"Uncommitted changes in {os.path.basename(self.core.bib.path)}", self._git_body(msg),
-                   [("Commit and push, then quit", "push"), ("Commit, then quit", "commit"),
-                    ("Quit without committing", "quit"), ("Cancel", None)]), done)
-
-    @work(thread=True, exclusive=True, group="export")
-    def _quit_export_worker(self):
-        try:
-            code, out = self.core.export()
-        except Exception as ex:  # noqa: BLE001
-            code, out = 1, str(ex)
-        self.app.call_from_thread(self._quit_export_done, code, out)
-
-    def _quit_export_done(self, code: int, out: str):
-        self.busy_msg = ""
-        if code == 0:
-            self.update_header()
-            self.request_quit()
-            return
-        self.app.push_screen(Choice("Export failed", Text(out[-800:], style=RED),
-                                    [("Continue quitting", True), ("Stay", False)]),
-                             lambda go: go and self.request_quit())
-
-    def _run_git(self, msg: str, push: bool, quit_after: bool):
-        self.busy_msg = "Committing and pushing…" if push else "Committing…"
-        self._git_worker(msg, push, quit_after)
-
-    @work(thread=True, exclusive=True, group="git")
-    def _git_worker(self, msg: str, push: bool, quit_after: bool):
-        try:
-            ok, out = self.core.commit(msg, push=push)
-        except Exception as ex:  # noqa: BLE001
-            ok, out = False, str(ex)
-        self.app.call_from_thread(self._git_done, ok, out, quit_after)
-
-    def _git_done(self, ok: bool, out: str, quit_after: bool):
-        self.busy_msg = ""
-        self.update_header()
-        if ok:
-            if quit_after:
-                self.app.exit(message=out)
-                return
-            self.notify(out, title="git", timeout=5)
-            return
-        if quit_after:
-            self.app.push_screen(Choice("Git problem", Text(out, style=RED),
-                                        [("Quit anyway", True), ("Stay", False)]),
-                                 lambda q: q and self.app.exit(message=out))
-        else:
-            self.notify(out, title="git", severity="error", timeout=12)
 
     # bulk changes -----------------------------------------------------------------
     def _bulk(self, verb: str, items: list, op, finish):
@@ -1074,188 +940,6 @@ class Main(Screen):
         return True
 
     # marked entries ------------------------------------------------------------
-    def _use_marks(self) -> bool:
-        return bool(self.marked) and self.effective_mode == "library"
-
-    def _redraw_marks(self):
-        self.results.refresh()
-        self.update_hints()
-
-    def action_mark(self):
-        """^t: mark / unmark the selected entry and move to the next one."""
-        x = self.selected()
-        if self.effective_mode != "library" or not isinstance(x, Entry):
-            return
-        if x.key in self.marked:
-            del self.marked[x.key]
-        else:
-            self.marked[x.key] = None
-        self.results.move(1)
-        self._redraw_marks()
-
-    def action_mark_move(self, d: int):
-        """shift+↓ / shift+↑: mark the selected entry and the next / previous one."""
-        x = self.selected()
-        if self.effective_mode != "library" or not isinstance(x, Entry):
-            self.results.move(d)
-            return
-        self.marked[x.key] = None
-        self.results.move(d)
-        y = self.selected()
-        if isinstance(y, Entry):
-            self.marked[y.key] = None
-        self._redraw_marks()
-
-    def mark_command(self, arg: str):
-        """/mark <words>: mark the entries matching the words (and the active /filter);
-        /mark all: all entries the filter lets through; /mark none: unmark all."""
-        arg = arg.strip()
-        if arg == "none":
-            self.marked.clear()
-        else:
-            if self.mode != "library":
-                self.set_mode("library")
-            q = "" if arg in ("all", "") else arg
-            for e in self.core.search(q, limit=1_000_000, flt=self.filter, sort=self.sort)[0]:
-                self.marked[e.key] = None
-        self.notify(f"{len(self.marked)} marked", timeout=1.5)
-        self.refresh_list(stay=True)
-
-    def _marked_entries(self) -> list[Entry]:
-        by = self.core.bib.by_key
-        return [by[k] for k in self.marked if k in by]
-
-    def groups_marked(self):
-        """^g with marked entries: add all of them to a group, or remove all from it."""
-        es = self._marked_entries()
-        have = {g: sum(1 for e in es if latex.normalize(g) in {latex.normalize(x) for x in flt.groups_of(e)})
-                for g in self.core.groups}
-        everything = sorted(self.core.groups, key=lambda g: (-have.get(g, 0), -self.core.groups[g], g))
-        initial = [("group", g) for g in everything]
-
-        def filt(q):
-            qn = latex.normalize(q.strip())
-            rows = [("group", g) for g in everything if qn in latex.normalize(g)]
-            if q.strip() and qn not in {latex.normalize(g) for g in everything}:
-                rows.append(("new", q.strip()))
-            return rows
-
-        def render(item, width=0):
-            kind, g = item
-            t = Text(no_wrap=True, overflow="ellipsis")
-            if kind == "new":
-                t.append("  + new group  ", style=f"bold {CORAL}")
-                t.append(g, style="bold")
-                return t
-            n = have.get(g, 0)
-            t.append("✓ " if n == len(es) else ("◐ " if n else "  "), style=f"bold {GREEN}")
-            t.append(g, style="bold" if n == len(es) else "")
-            t.append(f"  {n} of {len(es)} marked" if n else "", style=MUTED)
-            return t
-
-        def done(item):
-            if item is None:
-                return
-            _, g = item
-            gn = latex.normalize(g)
-            remove = have.get(g, 0) == len(es)
-            changes = {}
-            for e in es:
-                mine = flt.groups_of(e)
-                inside = gn in {latex.normalize(x) for x in mine}
-                if remove and inside:
-                    changes[e.key] = [x for x in mine if latex.normalize(x) != gn]
-                elif not remove and not inside:
-                    changes[e.key] = mine + [g]
-            if not changes:
-                return
-            if self._safely(lambda: self.core.set_groups_many(changes)):
-                self.notify(f"{len(changes)} entries {'removed from' if remove else 'added to'} {g}", timeout=3)
-                self.after_change()
-
-        sub = Text.assemble((f"{len(es)} marked entries", f"bold {CORAL}"),
-                            ("\n⏎ adds them all to the group (or removes them all if all are in it) · "
-                             "type a new name to create one · esc closes", MUTED))
-        self.app.push_screen(Picker("Groups of the marked entries", sub, initial, filt, render), done)
-
-    def delete_marked(self):
-        es = self._marked_entries()
-        body = Text()
-        for e in es[:30]:
-            body.append(f"{e.key:<18} ", style=CORAL)
-            body.append(f"{_ellip(e.title, 70)}\n", style=MUTED)
-        if len(es) > 30:
-            body.append(f"… and {len(es) - 30} more\n", style=MUTED)
-        body.append("\n^z undoes it (the entries; trashed PDFs stay in the trash).", style=MUTED)
-
-        def done(c):
-            if c is None:
-                return
-            keys = [e.key for e in es]
-
-            def finish(results, errs):
-                if errs:
-                    self.notify(errs[0][1], title="delete", severity="error", timeout=8)
-                    return
-                trashed = results[0][1] if results else []
-                self.marked.clear()
-                self.notify(f"deleted {len(keys)} entries" + (f", {len(trashed)} PDFs to the trash" if trashed else ""),
-                            title="papers.bib", timeout=5)
-                self.after_change()
-            self.busy_msg = f"Deleting {len(keys)} entries…"
-            self._bulk_worker("Deleting", [keys], lambda ks: self.core.delete_many(ks, trash_files=c == "trash"),
-                              finish)
-        self.app.push_screen(Choice(f"Delete {len(es)} marked entries?", body,
-                                    [("Delete the entries, keep their PDFs", "keep"),
-                                     ("Delete the entries and move their PDFs to the trash", "trash"),
-                                     ("Cancel", None)], default=2), done)
-
-    def download_marked(self):
-        todo = [e for e in self._marked_entries() if self.core.status.get(e.key) != "ok"]
-        if not todo:
-            self.notify("all marked entries have a PDF", timeout=2)
-            return
-
-        def finish(done, errs):
-            for e, _ in done:
-                self.marked.pop(e.key, None)
-            self.notify(f"downloaded {len(done)} PDFs"
-                        + (f" · {len(errs)} failed (still marked; ^d on one shows more options): "
-                           f"{errs[0][0].key}: {errs[0][1]}" if errs else ""),
-                        title="download", severity="warning" if errs else "information", timeout=10)
-            self.after_change()
-        self._bulk("Downloading", todo, lambda e: self.core.download_for_entry(e.key, self._find_arxiv), finish)
-
-    def export_marked(self, path: str):
-        """/export marked FILE: the marked entries, cleaned like the export, into FILE."""
-        from . import cites
-        if not self.marked:
-            self.notify("no entries marked (^t marks one, /mark all marks the shown ones)", severity="warning")
-            return
-        if not path:
-            self.notify("usage: /export marked FILE.bib", severity="warning")
-            return
-        path = os.path.abspath(os.path.expanduser(path))
-        if not path.endswith(".bib"):
-            path += ".bib"
-        proj = cites.Project(f"{len(self.marked)} marked entries", path,
-                             [cites.Cited(k, True) for k in self.marked])
-
-        def write(ok=True):
-            if not ok:
-                return
-            try:
-                n = self.core.write_cites(proj)
-            except Exception as ex:  # noqa: BLE001
-                self.notify(str(ex), title="export", severity="error", timeout=8)
-                return
-            self.notify(f"{path}: {n} entries", title="export", timeout=5)
-        if not cites.is_generated(path):
-            self.app.push_screen(Choice("Overwrite this file?", Text(path + "\nexists and was not written by bibrb.",
-                                                                    style=YELLOW),
-                                        [("Overwrite", True), ("Cancel", False)], default=1), write)
-            return
-        write()
 
     def action_undo(self):
         """^z: put papers.bib back as it was before the last change (asks first)."""
@@ -1329,653 +1013,21 @@ class Main(Screen):
             self.refresh_list(keep=keep)
 
     # link a document to an entry ------------------------------------------
-    def action_link(self):
-        e = self._sel_entry()
-        if e is None:
-            x = self.selected()
-            if isinstance(x, TextHit) and x.rel in self.core.lib.by_rel:
-                x = self.core.lib.by_rel[x.rel]
-            if isinstance(x, DocFile):
-                self.modes["files"].pick_entry_for_file(x)
-            return
-        self.core.reload_if_changed()
-        pool = self.core.unlinked_files()
-        initial = [(d, s) for d, s in self.core.lib.candidates(e, pool, limit=30)]
-        doi = self.core.entry_doi(e)
-        src = " · ".join(x for x in [f"doi.org/{doi}" if doi else "", f"arXiv:{e.arxiv_id}" if e.arxiv_id else "",
-                                     "" if e.arxiv_id else "else search arXiv"] if x)
-        initial = [("__download__", src)] + initial
-
-        def filt(q):
-            terms = latex.normalize(q).split()
-            return [(d, None) for d in self.core.lib.files
-                    if all(t in d.normrel for t in terms)][:300]
-
-        def render(item, width=0):
-            d, s = item
-            t = Text(no_wrap=True, overflow="ellipsis")
-            if d == "__download__":
-                t.append("  ⇣  Download the PDF", style=f"bold {CORAL}")
-                t.append(f"   ({s})", style=MUTED)
-                return t
-            t.append(f"{s:3.0f}  " if s is not None else "     ", style=GREEN if (s or 0) >= 90 else MUTED)
-            linked = d.rel in self.core.linked
-            t.append(d.rel, style=MUTED if linked else (YELLOW if d.folder == "" else ""))
-            if linked:
-                t.append("  (linked elsewhere)", style=MUTED)
-            return t
-
-        sub = Text.assemble((f"{latex.short_authors(e.last_names)} {e.year} ", BLUE), e.title)
-
-        def done(item):
-            if item is None:
-                return
-            d = item[0]
-            if d == "__download__":
-                self.download_entry(e)
-                return
-            try:
-                rel = self.core.link(e.key, d)
-            except Exception as ex:  # noqa: BLE001
-                self.notify(f"link failed: {ex}", severity="error")
-                return
-            self.notify(f"{e.key} → {rel}", title="linked", timeout=3)
-            self.after_change(keep=e.key)
-
-        self.app.push_screen(Picker("Link a document", sub, initial, filt, render,
-                                    lambda it: it[0] != "__download__" and
-                                    open_external(self.core.cfg.viewer, it[0].path)), done)
 
     # groups --------------------------------------------------------------------
-    def action_groups(self, e: Entry | None = None):
-        """^g: toggle the groups of the selected entry (reopens after each change; Esc closes)."""
-        if e is None and self._use_marks():
-            self.groups_marked()
-            return
-        if e is None:
-            x = self.selected() if self.effective_mode != "cmd" else None
-            e = x if isinstance(x, Entry) else self._sel_entry()
-        if e is None:
-            return
-        e = self.core.bib.by_key.get(e.key, e)
-        mine = flt.groups_of(e)
-        mine_n = {latex.normalize(g) for g in mine}
-        everything = sorted(set(self.core.groups) | set(mine), key=lambda g: (-self.core.groups.get(g, 0), g))
-        initial = [("group", g) for g in everything]
-
-        def filt(q):
-            qn = latex.normalize(q.strip())
-            rows = [("group", g) for g in everything if qn in latex.normalize(g)]
-            if q.strip() and qn not in {latex.normalize(g) for g in everything}:
-                rows.append(("new", q.strip()))
-            return rows
-
-        def render(item, width=0):
-            kind, g = item
-            t = Text(no_wrap=True, overflow="ellipsis")
-            if kind == "new":
-                t.append("  + new group  ", style=f"bold {CORAL}")
-                t.append(g, style="bold")
-                return t
-            member = latex.normalize(g) in mine_n
-            t.append("✓ " if member else "  ", style=f"bold {GREEN}")
-            t.append(g, style="bold" if member else "")
-            t.append(f"  {self.core.groups.get(g, 0)}", style=MUTED)
-            return t
-
-        def done(item):
-            if item is None:
-                return
-            kind, g = item
-            if latex.normalize(g) in mine_n:
-                new = [x for x in mine if latex.normalize(x) != latex.normalize(g)]
-                verb = "removed from"
-            else:
-                new = mine + [g]
-                verb = "added to"
-            try:
-                self.core.set_groups(e.key, new, expected=mine)
-            except ConflictError as ex:
-                self.notify(f"{ex}: shown again", title="groups", severity="warning", timeout=6)
-                self.action_groups(self.core.bib.by_key.get(e.key))
-                return
-            except Exception as ex:  # noqa: BLE001
-                self.notify(str(ex), title="groups", severity="error", timeout=6)
-                return
-            self.notify(f"{e.key} {verb} {g}", timeout=2)
-            self.after_change(keep=e.key)
-            self.action_groups(self.core.bib.by_key.get(e.key))          # reopen for the next change
-
-        sub = Text.assemble((f"{e.key}  ", f"bold {CORAL}"), (e.title, MUTED),
-                            ("\n⏎ adds / removes the group · type a new name to create one · esc closes", MUTED))
-        self.app.push_screen(Picker("Groups", sub, initial, filt, render), done)
 
     # download a PDF for an entry ---------------------------------------------
-    def action_download(self):
-        """^d: download the PDF of the selected entry (same as /download), or of all marked ones."""
-        if self._use_marks():
-            self.download_marked()
-            return
-        if self.effective_mode == "library" and isinstance(self.selected(), Entry):
-            self.download_entry()
-
-    def download_entry(self, e: Entry | None = None):
-        """Publisher via DOI first; if that fails (or there is no DOI), offer the arXiv version or
-        the browser (then the PDF is picked up from the downloads folder)."""
-        e = e or self._sel_entry()
-        if e is None:
-            return
-        if self.core.status.get(e.key) == "ok" and e.key not in self._replacing:
-            cur = os.path.relpath(self.core.entry_path(e), self.core.cfg.root)
-
-            def again(ok):
-                if ok:
-                    self._replacing.add(e.key)
-                    self.download_entry(e)
-            self.app.push_screen(Choice(f"{e.key} already has a PDF", Text(cur, style=MUTED),
-                                        [("Download again (the current PDF goes to the trash once the new one "
-                                          "is there)", True), ("Cancel", False)]), again)
-            return
-        if self.core.entry_doi(e):
-            self._run_download(e.key, "doi")
-        else:
-            self._download_options(e.key, "the entry has no DOI")
-
-    def _run_download(self, key: str, source: str):
-        self.busy_msg = (f"Downloading the PDF of {key} via its DOI…" if source == "doi"
-                         else f"Downloading the arXiv version of {key}…")
-        self._download_worker(key, source)
-
-    @staticmethod
-    def _find_arxiv(e: Entry) -> str:
-        """The arXiv id of an entry without one, by searching arXiv for the same paper."""
-        from .lookup import same_paper, _sig_words, query
-        from .sources import Hit as _Hit
-        me = _Hit("bib", e.key, e.title, e.authors, e.year)
-        au = latex.strip_accents(e.last_names[0]).split()[-1] if e.last_names else ""
-        for h in arxiv.search(query(au, _sig_words(e.title, 6), "arxiv"))[0]:
-            if same_paper(h, me):
-                return h.arxiv
-        return ""
-
-    @work(thread=True, exclusive=True, group="download")
-    def _download_worker(self, key: str, source: str):
-        try:
-            rel, url = self.core.download_pdf(key, source, self._find_arxiv, replace=key in self._replacing)
-            err = None
-        except Exception as ex:  # noqa: BLE001
-            rel, url, err = "", "", friendly_error(ex)
-        self.app.call_from_thread(self._download_done, key, rel, url, err, source)
-
-    def _download_done(self, key: str, rel: str, url: str, err: str | None, source: str = "doi"):
-        self.busy_msg = ""
-        if not err:
-            self._replacing.discard(key)
-            how = "arXiv version" if "arxiv.org" in url else "publisher"
-            self.notify(f"{key} → {rel}\n({how}: {url[:80]})", title="downloaded", timeout=6)
-            self.after_change(keep=key)
-            return
-        self._download_options(key, err, arxiv_tried=(source == "arxiv"))
-
-    def _browser_url(self, e: Entry) -> tuple[str, str]:
-        doi = self.core.entry_doi(e)
-        if doi:
-            return f"https://doi.org/{doi}", "the article page"
-        if e.get("url"):
-            return e.get("url"), "the entry's URL"
-        from urllib.parse import quote_plus
-        return "https://scholar.google.com/scholar?q=" + quote_plus(f"{e.title} {' '.join(e.last_names[:2])}"), \
-            "a Google Scholar search"
-
-    def _download_options(self, key: str, err: str, arxiv_tried: bool = False):
-        e = self.core.bib.by_key.get(key)
-        if e is None:
-            return
-        url, what = self._browser_url(e)
-        body = Text()
-        body.append("Tried: " + err.replace("; ", "\n       ") + "\n\n", style=MUTED)
-        body.append("Publishers that need JavaScript or a login (Springer, Elsevier, Wiley, …) block automatic\n"
-                    "downloads. In the browser you can download it yourself; bibrb then picks the PDF up from\n"
-                    f"{self.core.cfg.downloads_dir} and moves it into the library.", style=MUTED)
-        choices = []
-        if not arxiv_tried:
-            choices.append((f"Download the arXiv version (arXiv:{e.arxiv_id})" if e.arxiv_id
-                            else "Look for an arXiv version and download it", "arxiv"))
-        choices.append((f"Open {what} in the browser and pick up the downloaded PDF", "browser"))
-        choices.append(("Cancel", None))
-
-        def done(c):
-            if c == "arxiv":
-                self._run_download(key, "arxiv")
-            elif c == "browser":
-                self.start_download_watch(key, url)
-            else:
-                self._replacing.discard(key)              # cancelled: the old PDF stays
-        self.app.push_screen(Choice(f"Could not download {key}", body, choices,
-                                    default=0 if not arxiv_tried else len(choices) - 1), done)
 
     # wait for a PDF downloaded in the browser ---------------------------------
     WATCH_LIMIT = 15 * 60
 
-    def start_download_watch(self, key: str, url: str):
-        self.stop_download_watch()
-        now = time.time()
-        self._watch = {"key": key, "since": now - 2, "started": now, "ignore": set(), "sizes": {}}
-        open_external(self.core.cfg.viewer, url)
-        self.busy_msg = (f"Waiting for the PDF of {key} in {self.core.cfg.downloads_dir}: "
-                         "download it in the browser")
-        self._watch_timer = self.set_interval(1.0, self._poll_downloads)
-
-    def stop_download_watch(self):
-        t = getattr(self, "_watch_timer", None)
-        if t is not None:
-            t.stop()
-        self._watch_timer = None
-        if getattr(self, "_watch", None) is not None:
-            self._replacing.discard(self._watch["key"])      # nothing picked up: the old PDF stays
-            self._watch = None
-            if self.busy_msg.startswith("Waiting for the PDF"):
-                self.busy_msg = ""
-
-    def _poll_downloads(self):
-        w = getattr(self, "_watch", None)
-        if not w:
-            return
-        if time.time() - w["started"] > self.WATCH_LIMIT:
-            self.stop_download_watch()
-            self.notify("stopped waiting for a download (15 min)", timeout=5)
-            return
-        ready = []
-        for path, mtime, size in self.core.recent_downloads(w["since"]):
-            if path in w["ignore"]:
-                continue
-            if w["sizes"].get(path) == size:          # unchanged since the last look: download finished
-                ready.append((path, mtime, size))
-            w["sizes"][path] = size
-        if not ready:
-            return
-        t = self._watch_timer
-        if t is not None:
-            t.pause()
-        self._title_check_worker(w["key"], ready)
-
-    @work(thread=True, group="first-page")
-    def _title_check_worker(self, key: str, ready):
-        score = self.core.title_on_first_page(key, ready[0][0])
-        self.app.call_from_thread(self._suggest_download, key, ready, score)
-
-    def _suggest_download(self, key: str, ready, score: int | None = None):
-        e = self.core.bib.by_key.get(key)
-        if e is None:
-            self.stop_download_watch()
-            return
-        dest = os.path.relpath(self.core.canonical_path(e, ".pdf"), self.core.cfg.root)
-        path, mtime, size = ready[0]
-        body = Text()
-        body.append(os.path.basename(path), style="bold")
-        body.append(f"\n{size / 1e6:.1f} MB · {time.strftime('%H:%M:%S', time.localtime(mtime))}\n", style=MUTED)
-        if score is None:
-            body.append("could not read the first page to compare the title\n", style=YELLOW)
-        elif score >= 85:
-            body.append(f"✓ the first page contains the title of {key}\n", style=GREEN)
-        else:
-            body.append(f"? the first page does not seem to contain the title of {key} ({score}%)\n", style=YELLOW)
-        body.append(f"\n→ {dest}", style=CORAL)
-        choices = [(f"Move {_ellip(os.path.basename(path), 50)} into the library and link it", ("take", path))]
-        for p, _, _ in ready[1:4]:
-            choices.append((f"Use {_ellip(os.path.basename(p), 50)} instead", ("take", p)))
-        choices += [("Not this file: keep waiting", ("ignore", path)), ("Stop waiting", None)]
-
-        def done(c):
-            w = getattr(self, "_watch", None)
-            if c is None:
-                self.stop_download_watch()
-                return
-            what, p = c
-            if what == "ignore":
-                if w is not None:
-                    w["ignore"].add(p)
-                    if self._watch_timer is not None:
-                        self._watch_timer.resume()
-                return
-            replace = key in self._replacing
-            self.stop_download_watch()
-            try:
-                rel = self.core.take_download(key, p, replace=replace)
-            except Exception as ex:  # noqa: BLE001
-                self.notify(str(ex), title="could not use the file", severity="error", timeout=8)
-                return
-            self._replacing.discard(key)
-            self.notify(f"{key} → {rel}", title="downloaded via the browser", timeout=6)
-            self.after_change(keep=key)
-        self.app.push_screen(Choice(f"New PDF in {self.core.cfg.downloads_dir}", body, choices), done)
-
-    def _do_link(self, e: Entry, d: DocFile):
-        try:
-            rel = self.core.link(e.key, d)
-        except Exception as ex:  # noqa: BLE001
-            self.notify(f"link failed: {ex}", severity="error")
-            return
-        self.notify(f"{e.key} → {rel}", title="linked", timeout=3)
-        self.after_change()
-
-    def unlink_selected(self):
-        e = self._sel_entry()
-        if not e or not e.files:
-            return
-        self.app.push_screen(Choice(f"Remove file link from {e.key}?", Text("\n".join(e.files)),
-                                    [("Unlink (file stays on disk)", True), ("Cancel", False)]),
-                             lambda ok: ok and self._safely(lambda: self.core.unlink(e.key), keep=e.key))
-
-    def action_delete_key(self):
-        """Del deletes the character after the cursor; with nothing after the cursor (e.g. right
-        after typing a search) it deletes what the selected row stands for (asking first): the
-        entry (library, match, eprints, published, versions), one entry of a duplicate group, or
-        the document (files, find)."""
-        if self.input.cursor_position < len(self.input.value):
-            self.input.action_delete_right()
-            return
-        if self.effective_mode == "cmd":
-            return
-        if self._use_marks():
-            self.delete_marked()
-            return
-        x = self.selected()
-        by = self.core.bib.by_key
-        if isinstance(x, DupGroup):
-            self.delete_from_group(x)
-        elif isinstance(x, DocFile):
-            self.trash_document(x)
-        elif isinstance(x, Proposal):
-            self.trash_document(x.file, proposal=x)
-        elif isinstance(x, Entry):
-            self.delete_selected(x)
-        elif isinstance(x, tuple) and x and isinstance(x[0], Entry):
-            self.delete_selected(x[0])
-        elif isinstance(x, (ep.EprintProposal, pub.PublishProposal, vers.VersionCheck, Mismatch)) and x.key in by:
-            self.delete_selected(by[x.key])
-
-    def delete_from_group(self, g: DupGroup):
-        by = self.core.bib.by_key
-        choices = [(f"Delete {k}   ({'published' if by[k].mrnumber else 'arXiv' if by[k].arxiv_id else by[k].type}"
-                    f"{', has file' if self.core.status.get(k) == 'ok' else ''})", k) for k in g.keys if k in by]
-        choices.append(("Cancel", None))
-        self.app.push_screen(Choice("Delete which entry?", self.modes["dups"].preview_dups(g), choices,
-                                    default=len(choices) - 1),
-                             lambda k: k and self.delete_selected(by[k]))
-
-    def trash_document(self, d: DocFile, proposal=None):
-        if not os.path.exists(d.path):
-            return
-
-        def done(ok):
-            if not ok:
-                return
-            try:
-                self.core.trash_file(d)
-            except Exception as ex:  # noqa: BLE001
-                self.notify(str(ex), title="could not move to the trash", severity="error", timeout=8)
-                return
-            if proposal is not None:
-                self.modes["find"]._drop_proposal(proposal)
-            self.notify(f"moved {d.name} to the trash", timeout=3)
-            self.after_change()
-        self.app.push_screen(Choice(f"Move {d.name} to the trash?",
-                                    Text(d.rel + "\n(not linked to any entry)", style=MUTED),
-                                    [("Move to the trash", True), ("Cancel", False)], default=1), done)
-
-    def delete_selected(self, e: Entry | None = None):
-        e = e or self._sel_entry()
-        if not e:
-            return
-        has_file = self.core.entry_path(e) is not None
-        choices = [("Delete entry (keep the PDF)" if has_file else "Delete entry", "entry")]
-        if has_file:
-            choices.append((f"Delete entry and move {os.path.basename(self.core.entry_path(e))} to the trash",
-                            "trash"))
-        choices.append(("Cancel", None))
-
-        def done(what):
-            if not what:
-                return
-            try:
-                trashed = self.core.delete(e.key, trash_files=(what == "trash"))
-                if self.core.last_kept:
-                    self.notify("kept " + "; ".join(self.core.last_kept), title="not trashed",
-                                severity="warning", timeout=8)
-            except Exception as ex:  # noqa: BLE001
-                self.notify(str(ex), title="delete failed", severity="error", timeout=8)
-                return
-            self.notify(f"deleted {e.key}" + (f", trashed {', '.join(trashed)}" if trashed else ""),
-                        title="papers.bib", timeout=4)
-            for g in self.dup_groups:
-                if e.key in g.keys:
-                    g.keys = [k for k in g.keys if k != e.key]
-                    if g.keep == e.key and g.keys:
-                        g.keep = g.keys[0]
-            self.dup_groups = [g for g in self.dup_groups if len(g.keys) >= 2]
-            self.after_change()
-        self.app.push_screen(Choice(f"Delete {e.key}?", self._bib_syntax(e.raw), choices,
-                                    default=len(choices) - 1), done)       # Enter = Cancel
-
     # published versions of preprints ------------------------------------------
-    def action_publish_one(self):
-        """^p on an arXiv preprint: look for its published version right away."""
-        e = self._sel_entry() if self.effective_mode == "library" else None
-        if e is None:
-            return
-        if not e.arxiv_id or e.mrnumber:
-            self.notify(f"{e.key} is not an arXiv preprint", timeout=2)
-            return
-        self.busy_msg = f"Looking for the published version of {e.key}…"
-        self.modes["publish"]._publish_one_worker(e.key)
 
     # edit in $EDITOR -----------------------------------------------------
-    def action_edit(self):
-        e = self._sel_entry()
-        if e is None:
-            return
-        self.core.reload_if_changed()
-        e = self.core.bib.by_key.get(e.key)
-        if e is None:
-            return
-        self._edit_loop(e.key, e.raw)
-
-    def _edit_loop(self, key: str, text: str, original: str | None = None):
-        """Edit `text` in $EDITOR; `original` is the entry as it was on disk when editing started
-        (so a change by JabRef / git pull meanwhile is noticed instead of overwritten)."""
-        original = text if original is None else original
-        with tempfile.NamedTemporaryFile("w", suffix=".bib", prefix=f"bibrb-{key}-", delete=False) as f:
-            f.write(text.rstrip() + "\n")
-            tmp = f.name
-        try:
-            with self.app.suspend():
-                subprocess.run(shlex.split(self.core.cfg.editor_cmd) + [tmp])
-            new = open(tmp).read()
-        finally:
-            os.unlink(tmp)
-        if new.strip() == text.strip():
-            self.notify("no changes", timeout=1.5)
-            return
-        self._save_edit(key, new, original)
-
-    def _save_edit(self, key: str, new: str, original: str | None):
-        try:
-            newkey = self.core.replace_raw(key, new, original=original)
-        except ConflictError as ex:
-            cur = self.core.bib.by_key.get(key)
-            body = Group(Text(str(ex) + "\n\nNow on disk:", style=YELLOW),
-                         self._bib_syntax(cur.raw) if cur else Text("(entry gone)", style=MUTED))
-            choices = ([("Overwrite with my version", "overwrite"),
-                        ("Edit my version again", "edit")] if cur else []) + [("Discard my changes", None)]
-
-            def done(c):
-                if c == "overwrite":
-                    self._save_edit(key, new, None)
-                elif c == "edit":
-                    self._edit_loop(key, new, original=cur.raw)
-            self.app.push_screen(Choice("The entry changed meanwhile", body, choices), done)
-            return
-        except BusyError as ex:
-            self.app.push_screen(Choice("Not saved yet", Text(str(ex), style=YELLOW),
-                                        [("Try again", "retry"), ("Edit again", "edit"), ("Discard changes", None)]),
-                                 lambda c: (self._save_edit(key, new, original) if c == "retry"
-                                            else c == "edit" and self._edit_loop(key, new, original)))
-            return
-        except (BibParseError, KeyError, ValueError) as ex:
-            self.app.push_screen(Choice("Could not save entry", Text(str(ex), style=RED),
-                                        [("Edit again", True), ("Discard changes", False)]),
-                                 lambda again: again and self._edit_loop(key, new, original))
-            return
-        self.notify(f"saved {newkey}", timeout=2)
-        self.after_change(keep=newkey)
 
     # online search ---------------------------------------------------------
-    def start_online(self, source: str, arg: str):
-        sel = self.selected() if self.mode in ("library", "files", "match", "find") else None
-        if isinstance(sel, Proposal):
-            sel = sel.file
-        self.pending_file = None
-        if not arg:
-            if isinstance(sel, Entry):
-                arg = Core.query_for_entry(sel, source)
-            elif isinstance(sel, tuple):
-                arg = Core.query_for_entry(sel[0], source)
-            elif isinstance(sel, DocFile):
-                arg = Core.query_for_file(sel, source)
-        pending = sel if isinstance(sel, DocFile) else None
-        # started from /check unlinked: come back there afterwards
-        self.modes["files"].came_from = ((pending.rel, self.results.cursor or 0)
-                                         if pending is not None and self.mode == "files" else None)
-        self.set_mode(source, arg)
-        self.pending_file = pending
-        self.update_hints()
-        if arg:
-            self.online_search(source, arg)
-
-    def online_search(self, source: str, q: str):
-        self.last_query[source] = q
-        self.busy_msg = f"Searching {'arXiv' if source == 'arxiv' else 'MathSciNet'}…"
-        self._search_worker(source, q)
-
-    @work(thread=True, exclusive=True, group="net")
-    def _search_worker(self, source: str, q: str):
-        try:
-            if source == "arxiv":
-                hits, total = arxiv.search(q)
-                note = (f"showing newest {len(hits)} of {total} — add words to narrow"
-                        if total > len(hits) else "")
-            else:
-                hits = self.core.msn.search(q)
-                note = self.core.msn.last_mode
-        except Exception as ex:  # noqa: BLE001
-            self.app.call_from_thread(self._search_failed, source,
-                                      friendly_error(ex, "arXiv" if source == "arxiv" else "MathSciNet"))
-            return
-        self.app.call_from_thread(self._search_done, source, q, hits, note)
-
-    def _search_failed(self, source, msg):
-        self.busy_msg = ""
-        self.notify(msg, title=f"{source} search failed", severity="error", timeout=8)
-
-    def _search_done(self, source, q, hits, note):
-        self.busy_msg = ""
-        self.hits[source] = hits
-        if self.mode == source:
-            self.refresh_list()
-        msg = f"{len(hits)} result{'s' if len(hits) != 1 else ''}"
-        if note and note not in ("MathSciNet", "MR number"):  # e.g. "showing 100 of 240", "no access"
-            msg += f" · {note}"
-        self.notify(msg, timeout=6 if note and note not in ("MathSciNet", "MR number") else 3)
 
     # add an online hit -----------------------------------------------------
-    def add_flow(self, h: Hit):
-        dups = self.core.find_duplicates(h)
-        body = [Text.assemble((h.title + "\n", "bold"), ("; ".join(h.authors) + "\n", BLUE))]
-        same_key = [e for e, why in dups if e.key == h.key]
-        for e, why in dups:
-            body.append(Text.assemble(("◆ ", YELLOW), (e.key, f"bold {YELLOW}"), (f"  {why} — ", YELLOW),
-                                      (f"{e.title}", MUTED)))
-        body += [Text(""), self._bib_syntax(h.bibtex)]
-        choices: list[tuple[str, object]] = []
-        pf = self.pending_file
-        if same_key:
-            if h.pdf_url and self.core.status.get(h.key) != "ok":
-                choices.append((f"Download PDF to papers/ for existing {h.key}", ("dl_existing", h.key)))
-            choices.append((f"Show existing {h.key}", ("show", h.key)))
-        else:
-            if pf:
-                choices.append((f"Add and link {pf.name}", ("add", None)))
-            elif h.pdf_url:
-                choices.append(("Add and download PDF to papers/", ("add_dl", None)))
-                choices.append(("Add without PDF", ("add", None)))
-            else:
-                choices.append(("Add", ("add", None)))
-        if h.source == "mathscinet":
-            for e, why in dups:
-                if e.key == h.key:
-                    choices.append((f"Update {e.key} from MathSciNet (keeps file & groups)", ("replace", e.key)))
-                elif not e.mrnumber:
-                    # typically: the arXiv preprint is in the library, this is the published version
-                    choices.append((f"Replace {e.key} with this (keeps file & groups; key → {h.key}, "
-                                    f"update your \\cite)", ("replace", e.key)))
-        choices.append(("Cancel", None))
-        title = f"Add {h.key} to {os.path.basename(self.core.cfg.bibpath)}?"
-        self.app.push_screen(Choice(title, Group(*body), choices), lambda c: self._add_chosen(h, c))
-
-    def _add_chosen(self, h: Hit, choice):
-        if not choice:
-            return
-        what, key = choice
-        if what == "show":
-            self.set_mode("library", key)
-            return
-        self.busy_msg = (f"Downloading PDF for {h.key}…" if what == "dl_existing" else
-                         f"Adding {h.key}…" + (" (downloading PDF)" if what == "add_dl" else ""))
-        self._add_worker(h, what, key, self.pending_file)
-
-    @work(thread=True, exclusive=True, group="add")
-    def _add_worker(self, h: Hit, what: str, replace_key, pending):
-        try:
-            if what == "dl_existing":
-                self.core.download(replace_key, h.pdf_url)
-                key = replace_key
-            else:
-                key = self.core.add(h, download=(what == "add_dl"), link_file=pending,
-                                    replace_key=replace_key if what == "replace" else None)
-            err = None
-        except Exception as ex:  # noqa: BLE001
-            key, err = (h.key if h.key in self.core.bib.by_key else None), friendly_error(ex)
-        self.app.call_from_thread(self._add_done, key, err, what)
-
-    def _add_done(self, key, err, what):
-        self.busy_msg = ""
-        if err and not key:
-            self.notify(err, title="could not add", severity="error", timeout=8)
-            return
-        if err:
-            self.notify(f"added {key}, but: {err}", severity="warning", timeout=8)
-        else:
-            st = self.core.status.get(key)
-            extra = " with PDF" if st == "ok" else ""
-            verb = {"replace": "replaced", "dl_existing": "downloaded PDF for"}.get(what, "added")
-            rel = self.core.bib.by_key[key].files[0] if st == "ok" and what != "dl_existing" else ""
-            self.notify(f"{verb} {key}{extra}" + (f"\n{rel}" if rel else ""), title="papers.bib", timeout=5)
-        self._cand_cache.clear()
-        self._dup_cache.clear()
-        self.update_header()
-        if self._find_current is not None and self._from_find:
-            self.modes["find"]._back_to_find(drop=self._find_current)
-            return
-        if self._find_current is not None and self.mode == "find":
-            self.modes["find"]._drop_proposal(self._find_current)
-            self._find_current = None
-            return
-        if (back := self._return_mode()) is not None:
-            back.back()
-            return
-        self.saved_input["library"] = key
-        self.set_mode("library", key)
 
     # review lists: ^s and /all ---------------------------------------
     def action_skip(self):
@@ -1988,25 +1040,8 @@ class Main(Screen):
         (self.modes.get(self.mode) or Mode(self)).accept_all(arg)
 
     # export ----------------------------------------------------------------
-    def export(self):
-        c = self.core.cfg
-        self.busy_msg = f"Exporting to {c.export_file}…" + (f" then {c.export_run}" if c.export_run else "")
-        self._export_worker()
 
-    @work(thread=True, exclusive=True, group="export")
-    def _export_worker(self):
-        try:
-            code, out = self.core.export()
-        except Exception as ex:  # noqa: BLE001
-            code, out = -1, str(ex)
-        self.app.call_from_thread(self._export_done, code, out)
 
-    def _export_done(self, code, out):
-        self.busy_msg = ""
-        if code == 0:
-            self.notify(out[-500:] or "all.bib written", title="export ok", timeout=4)
-        else:
-            self.notify(out[-800:] or f"exit code {code}", title="export failed", severity="error", timeout=12)
 
 
 class BibApp(App):

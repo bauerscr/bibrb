@@ -90,6 +90,8 @@ class CheckMode(Mode):
             self._open("journals", lambda: m.modes["journals"]._journals_ready(self.results["journals"], False))
         elif x.id == "mismatches":
             self._open("mismatches", lambda: m.modes["mismatches"].show(self.results["mismatches"]))
+        elif x.id == "msn":
+            m.notify(x.help, title="MathSciNet", severity="warning", timeout=20)
         elif x.id == "errors":
             m.notify("\n".join(x.details[:6]), title="papers.bib cannot be read here", severity="error",
                      timeout=12)
@@ -148,6 +150,14 @@ class CheckMode(Mode):
             CheckRow("export", "all.bib and the iPad index are older than papers.bib",
                      "⏎ runs /export.", int(core.needs_export())),
         ]
+        acc = core.msn.access
+        help_ = {"ok": "Full MathSciNet searches work.", "offline": "No internet connection.",
+                 "": "Not checked yet: bibrb checks it when it starts and with every MathSciNet search.",
+                 **self.main.MSN_HELP}[acc]
+        note = {"ok": "full search", "expired": "pairing expired", "none": "no access from this network",
+                "offline": "offline", "": "not checked yet"}[acc]
+        self.rows.append(CheckRow("msn", "MathSciNet access", help_, 0 if acc in ("ok", "") else 1, note=note,
+                                  severe=acc == "expired"))
         if core.repo:
             self.rows.append(CheckRow("git", "Uncommitted changes (git)",
                                       "⏎ commits (and pushes) papers.bib.", len(dirty), details=dirty))

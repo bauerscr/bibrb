@@ -151,6 +151,7 @@ class Help(ModalScreen):
                      ("^t  shift+↑↓", "mark entries to act on them together; esc unmarks"),
                      ("del", "delete what the selected row stands for (asks): the entry (its PDF can go to the "
                              "trash), all marked entries, or an unlinked document"),
+                     ("^n", "look up the new documents bibrb noticed in the library folders"),
                      ("^s", "review lists: skip the selected row"),
                      ("^z", "undo the last change to papers.bib (asks)"),
                      ("^r", "reload papers.bib and rescan the folders"),

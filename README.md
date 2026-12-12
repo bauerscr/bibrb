@@ -33,6 +33,7 @@ move, and press ⏎ to act. Type `/` to open the command menu, or `?` for help.
 | del | delete what the selected row stands for (asks; Enter = cancel): the entry (library, `/check autolink`, `/check arxivids`, `/check published`, `/check updates`, `/check mismatches`; its PDF can go to the trash), one entry of a duplicate group (`/check duplicates`), or the document itself, moved to the trash (`/check unlinked`, `/check identify`). While editing text, Del deletes the character after the cursor as usual |
 | ^z | undo the last change to `papers.bib` (asks first; see below) |
 | ^t, shift+↑↓ | mark entries to act on them together (see below) |
+| ^n | look up the new documents bibrb noticed in the library folders (see below) |
 | ^r | reload `papers.bib` and rescan the folders |
 | esc | clear the prompt / back to the list you came from (e.g. `/check`) / back to the library / unmark |
 | ^c ^c | quit |
@@ -67,6 +68,7 @@ work alone (`/unlinked` = `/check unlinked`), and so do the old names (`/find`, 
 | `/text <words>` | search the text of all PDFs (see below) |
 | `/cites <file.tex or folder>` | write the `.bib` file of a LaTeX project: the entries it cites (see below) |
 | `/undo` | undo the last change (^z) |
+| `/history [key]` | the versions of the selected entry in git; ⏎ restores one (see below) |
 | `/mark <words>` / `all` / `none` | mark the entries matching the words (and the active filter), all of them, or none |
 | `/export marked FILE` | write the marked entries, cleaned like the export, to FILE |
 | `/check unlinked` | documents not linked to any entry. ⏎ on one lists the best matching entries (type to search all) and, at the top, **Search MathSciNet** / **Search arXiv** with a query from the file name; the entry you then add is linked to that file, and you are back in the list at the next document (Esc also returns here). The cursor starts on the best entry if it matches well, else on the MathSciNet search. |
@@ -123,12 +125,25 @@ minutes for a few thousand), afterwards only new and changed ones. It lives in `
 `/export` also copies the index to `.bibrb/fulltext.sqlite` (next to the iPad index; about 200 MB, only
 when it changed), so the iPad app can search the full text too.
 
+### New documents
+bibrb looks at the library folders every 15 seconds. A new document that no entry links (e.g. a PDF
+saved into the library, once its size stops changing) is announced; ^n looks the new ones up right
+away (as `/check identify`). Removed files disappear from the lists, and new ones are added to the
+full-text index. `watch_folders = false` in the config switches this off.
+
 ### Undo
 ^z (or `/undo`) puts `papers.bib` back as it was before the last change of this session: an edit, link,
 merge, delete, replacement by the published version, groups, … (up to 20 changes, one at a time; a
 change to several entries at once is one step). Only `papers.bib`: files that were moved, downloaded or
 put in the trash stay where they are. When `papers.bib` was changed in between by something else (git
 pull, JabRef, an editor), undo is refused.
+
+### History of an entry
+`/history` lists the versions of the selected entry in the git history of `papers.bib`: date,
+commit, and what the commit changed ("title changed; journal added", "created", "deleted"). The
+preview shows how restoring a version would change the current entry; ⏎ restores it (asks; ^z undoes
+it). `/history KEY` works for a deleted entry too, and restores it. A key that changed (e.g. a preprint
+replaced by its published version) starts a new history.
 
 ### Marking entries
 ^t marks or unmarks the selected entry (and moves on); shift+↓ / shift+↑ mark while moving;
@@ -355,6 +370,11 @@ Without access, bibrb says so and falls back to the free MR Lookup (at most 3 hi
 Fetching BibTeX by MR number always works. Search results include MathSciNet's arXiv match, so the
 published version of a preprint in your library is flagged as a duplicate (and can replace it).
 
+The header shows whether the full MathSciNet search works (`MathSciNet ✓`, `pairing expired`,
+`no access`, `offline`); bibrb checks it when it starts and with every search. When access is lost,
+a warning says what to do (VPN / sshuttle, or `bibrb --mathscinet-login` for an expired pairing);
+meanwhile searches fall back to MR Lookup (at most 3 hits). `/check` shows it too.
+
 ## Safety
 * Edits touch only the text of the entry being changed. The rest of `papers.bib`
   stays byte-for-byte identical (tested on the real file), so JabRef formatting survives.
@@ -380,10 +400,12 @@ Code layout:
 
 - `bibrb/bibfile.py`: the BibTeX file: a text-preserving parser and checked, atomic, incremental writes.
 - `bibrb/core.py`: everything that changes the library (one writer at a time), no UI.
-- `bibrb/pdfs.py`, `lookup.py`, `duplicates.py`, `mismatches.py`, `journals.py`, `eprints.py`, `publish.py`,
+- `bibrb/pdfs.py`, `lookup.py`, `duplicates.py`, `mismatches.py`, `cites.py`, `fulltext.py`, `history.py`, `journals.py`, `eprints.py`, `publish.py`,
   `versions.py`, `sources/`: matching, online lookups and the logic behind each list.
-- `bibrb/app.py`: the main screen: layout, prompt and commands, the library list, online search,
-  adding, linking, downloading, editing, git and export.
+- `bibrb/app.py`: the main screen: layout, prompt and commands, the library list, previews.
+  It inherits the rest from mixins in `bibrb/ui/`: `online.py` (arXiv / MathSciNet search, adding),
+  `downloads.py` (PDFs via DOI, arXiv or the browser), `entry.py` (link, groups, delete, edit),
+  `marks.py` (marked entries), `sync.py` (git, export, MathSciNet access, new documents).
 - `bibrb/ui/modes/`: one class per review list (`/check identify`, `/check unlinked`, `/check autolink`, `/check duplicates`, `/check mismatches`,
   `/check journals`, `/check arxivids`, `/check published`, `/check updates`). `base.py` describes the interface:
   the rows, how a row and its preview look, and what ⏎, ^s, ^o and /all do.

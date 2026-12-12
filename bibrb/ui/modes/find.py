@@ -117,6 +117,18 @@ class FindMode(Mode):
         self.main.busy_msg = f"Looking up 0/{len(files)} documents…"
         self._find_worker(list(self.proposals), refresh)
 
+    def start_files(self, docs: list):
+        """Look up these documents right away (e.g. new ones that appeared in the library)."""
+        docs = [d for d in docs if d.rel not in self.core.linked]
+        if not docs:
+            self.main.notify("the new documents are already linked", timeout=2)
+            return
+        self.proposals = [Proposal(d) for d in docs]
+        self.main._cancel["find"].clear()
+        self.main.set_mode("find", "")
+        self.main.busy_msg = f"Looking up 0/{len(docs)} documents…"
+        self._find_worker(list(self.proposals), False)
+
     @background(exclusive=True, group="find")
     def _find_worker(self, todo: list[Proposal], refresh: bool):
         f = self._get_finder()

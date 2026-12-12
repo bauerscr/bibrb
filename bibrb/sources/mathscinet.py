@@ -50,6 +50,30 @@ class MathSciNet:
         self.timeout = timeout
         self.last_mode = ""
         self.last_total = 0
+        # "" (not known yet), "ok" (full search), "expired" (the pairing cookie is refused),
+        # "none" (no access from this network, no pairing), "offline" (no connection)
+        self.access = ""
+        self.on_access_change = None        # callback(old, new), called from the searching thread
+
+    def _set_access(self, a: str):
+        if a != self.access:
+            old, self.access = self.access, a
+            if self.on_access_change:
+                self.on_access_change(old, a)
+
+    def _no_access(self) -> str:
+        return "expired" if "Cookie" in self.s.headers else "none"
+
+    def check_access(self) -> str:
+        """Find out whether the full search works (one small request). Returns the new state."""
+        MATHSCINET_RATE.wait()
+        try:
+            ok = self._api_search("ti:Brownian", 1) is not None
+        except (requests.ConnectionError, requests.Timeout):
+            self._set_access("offline")
+            return self.access
+        self._set_access("ok" if ok else self._no_access())
+        return self.access
 
     # ---------------------------------------------------------------- api
     def search(self, q: str, limit: int = 100) -> list[Hit]:
@@ -59,7 +83,12 @@ class MathSciNet:
         if toks and all(MR_ID.match(t) for t in toks):
             self.last_mode = "MR number"
             return self.fetch([MR_ID.match(t).group(1) for t in toks])
-        results = self._api_search(q, limit)
+        try:
+            results = self._api_search(q, limit)
+        except (requests.ConnectionError, requests.Timeout):
+            self._set_access("offline")
+            raise
+        self._set_access("ok" if results is not None else self._no_access())
         if results is not None:
             self.last_mode = "MathSciNet"
             if self.last_total > len(results):

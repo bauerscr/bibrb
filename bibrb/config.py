@@ -23,6 +23,7 @@ export_file   = "all.bib"              # relative to library (or absolute)
 index_file    = ".bibrb/index.json"    # search index for the iPad app, written by /export ("" = off)
 export_on_quit = true                  # when quitting after changes: /export, then offer commit + push
 fulltext      = true                   # index the text of all PDFs (in ~/.cache/bibrb) for /text
+watch_folders = true                   # notice new documents in the library (^n looks them up)
 git_pull_on_start = true               # on start, pull new commits of the bib file's repo in the background
 # shell command run after the export (in the library root; $BIBRB_EXPORT_FILE is the exported file)
 # export_run = "cp all.bib papers-f.bib"
@@ -67,6 +68,7 @@ class Config:
     export_run: str = ""                   # shell command run after the export
     index_file: str = ".bibrb/index.json"  # index for companion apps, written by /export ("" = off)
     fulltext: bool = True                  # full-text index of the PDFs (cache folder) for /text
+    watch_folders: bool = True             # notice new documents in the library folders
     export_on_quit: bool = True
     git_pull_on_start: bool = True
     export_abbreviate_names: bool = True

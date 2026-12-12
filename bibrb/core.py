@@ -738,6 +738,18 @@ class Core:
         return trashed
 
     @_writer
+    def restore_entry(self, raw: str) -> str:
+        """Add back an entry that is no longer in papers.bib (from its git history)."""
+        self.reload_if_changed()
+        e = validate_entry(raw)
+        if e.key in self.bib.by_key:
+            raise ValueError(f"{e.key} is already in papers.bib")
+        self.bib.append_entry(raw)
+        self.refresh()
+        self.log.append(("restore", e.key))
+        return e.key
+
+    @_writer
     def undo(self) -> str:
         """Put papers.bib back as it was before the last change made in this session.
         Only papers.bib: files that were moved, downloaded or trashed stay where they are."""

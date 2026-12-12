@@ -28,7 +28,7 @@ GROUPS = ["List", "Selected entry", "Add papers", "Library"]
 GROUP_OF = {
     "library": "List", "filter": "List", "sort": "List", "text": "List", "check": "List", "mark": "List",
     "all": "List", "as": "List",
-    "open": "Selected entry", "link": "Selected entry", "unlink": "Selected entry", "download": "Selected entry",
+    "open": "Selected entry", "history": "Selected entry", "link": "Selected entry", "unlink": "Selected entry", "download": "Selected entry",
     "edit": "Selected entry", "copy": "Selected entry", "groups": "Selected entry",
     "arxiv": "Add papers", "mr": "Add papers",
     "cites": "Library", "export": "Library", "undo": "Library", "reload": "Library", "commit": "Library",
@@ -50,6 +50,7 @@ COMMANDS = [
     Command("copy", "", "copy the citation key (with entries marked: all their keys)", key="^y"),
     Command("download", "", "download the PDF of the selected entry, or of all marked (DOI, else arXiv)", key="^d"),
     Command("unlink", "", "remove the file field of the selected entry"),
+    Command("history", "[key]", "the versions of the selected entry in git; ⏎ restores one"),
     Command("check", "[what]", "overview of all checks with counts; /check <what> opens one (tab lists them)"),
     Command("text", "<words>", 'search the text of all PDFs (every word must occur, "a phrase" in quotes)'),
     Command("cites", "<file.tex|folder>", "write the .bib file of a LaTeX project: the entries it \\cites (cleaned like /export)"),
@@ -114,6 +115,7 @@ MODE_LABEL = {
     "cites": "cites",
     "check": "check",
     "text": "full text",
+    "history": "history",
     "publish": "published",
     "cmd": "",
 }
@@ -132,6 +134,7 @@ PLACEHOLDER = {
     "cites": "Filter cited keys",
     "check": "Filter checks",
     "text": "Search the text of all PDFs",
+    "history": "Filter versions",
     "publish": "Filter entries",
 }
 

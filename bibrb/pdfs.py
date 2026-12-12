@@ -60,20 +60,23 @@ class Library:
         self.files: list[DocFile] = []
         self.by_rel: dict[str, DocFile] = {}
 
-    def scan(self):
-        files = []
+    def _walk(self):
+        """(relative path, folder) of every document in the library folders (and the inbox)."""
         for folder in self.folders:
             top = os.path.join(self.root, folder)
             for dp, dn, fn in os.walk(top):
                 dn[:] = [d for d in dn if not d.startswith(".")]
                 for f in fn:
                     if f.lower().endswith(DOC_EXT) and not f.startswith("."):
-                        files.append(self._make(os.path.relpath(os.path.join(dp, f), self.root), folder))
+                        yield os.path.relpath(os.path.join(dp, f), self.root), folder
         if self.inbox:
             for f in os.listdir(self.root):
                 p = os.path.join(self.root, f)
                 if os.path.isfile(p) and f.lower().endswith(DOC_EXT) and not f.startswith("."):
-                    files.append(self._make(f, ""))
+                    yield f, ""
+
+    def scan(self):
+        files = [self._make(rel, folder) for rel, folder in self._walk()]
         files.sort(key=lambda d: d.rel.lower())
         self.files = files
         self.by_rel = {d.rel: d for d in files}
@@ -83,6 +86,16 @@ class Library:
         m = latex.ARXIV_RE.search(os.path.basename(rel))
         return DocFile(rel, os.path.join(self.root, rel), folder, norm, auth, m.group(1) if m else "",
                        latex.normalize(rel))
+
+    def snapshot(self) -> dict[str, int]:
+        """Relative path -> size of every document now on disk (does not change the index)."""
+        out = {}
+        for rel, _ in self._walk():
+            try:
+                out[rel] = os.path.getsize(os.path.join(self.root, rel))
+            except OSError:
+                pass
+        return out
 
     def update(self, *paths: str):
         """Bring single files up to date (added, moved or trashed) without rescanning everything."""
