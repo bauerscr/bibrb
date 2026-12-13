@@ -250,3 +250,34 @@ def test_download_again_replaces_after_success(tmp_path, monkeypatch):
     assert trashed == [str(old)] and (tmp_path / "trash.pdf").read_bytes() == b"%PDF old"
     assert old.read_bytes() == b"%PDF new"                   # new file under the canonical name
     assert core.bib.by_key["A"].files == ["papers/Doe--T.pdf"]
+
+
+def test_download_in_pdf_less_list_keeps_position(tmp_path, monkeypatch):
+    """After a download links the entry, it leaves a -pdf list: the cursor stays at the same row
+    (the next entry), not at the top."""
+    (tmp_path / "papers.bib").write_text("".join(
+        f"@Article{{K{i},\n  author = {{Doe{i}, J.}},\n  title = {{Title {i}}},\n  year = {{200{i}}},\n"
+        f"  doi = {{10.1/{i}}},\n}}\n\n" for i in range(6)))
+    core = Core(Config(library=str(tmp_path), folders=["papers"]))
+    (tmp_path / "papers").mkdir()
+    monkeypatch.setattr(fetchpdf, "fetch", lambda doi, aid, s: (b"%PDF-1.4 x", "https://pub.example/x.pdf"))
+
+    async def main():
+        app = BibApp(core)
+        async with app.run_test(size=(140, 36)) as pilot:
+            scr = app.screen
+            await pilot.press(*"-pdf ")
+            await pilot.pause()
+            await pilot.press("down", "down", "down")
+            await pilot.pause()
+            gone = scr.selected().key
+            after = scr.items[scr.results.cursor + 1].key
+            await pilot.press("ctrl+d")
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if core.status.get(gone) == "ok":
+                    break
+            await pilot.pause(0.2)
+            assert gone not in [e.key for e in scr.items]
+            assert scr.results.cursor == 3 and scr.selected().key == after
+    asyncio.run(main())

@@ -398,8 +398,9 @@ class Main(SyncMixin, DownloadsMixin, OnlineMixin, MarksMixin, EntryMixin, Scree
         return ("o", id(x))
 
     def refresh_list(self, keep: object = None, stay: bool = False):
-        """Rebuild the list.  `keep`: select this item.  `stay`: keep the selected item selected
-        and on the same screen line (for results arriving in the background)."""
+        """Rebuild the list.  `keep`: select this item.  `stay`: keep the selected item (or `keep`)
+        selected and on the same screen line (for results arriving in the background); if it went
+        away (e.g. a linked entry in a list of entries without PDF), stay at the same position."""
         if stay:
             sel = self.selected()
             old_cursor = self.results.cursor or 0
@@ -423,12 +424,12 @@ class Main(SyncMixin, DownloadsMixin, OnlineMixin, MarksMixin, EntryMixin, Scree
         elif mode in ("arxiv", "mr"):
             self.items = self.hits[mode]
             self.total = len(self.items)
-        idx = 0
+        idx, kept = 0, False
         if keep is not None:
             for i, x in enumerate(self.items):
                 if x is keep or (isinstance(x, Entry) and (
                         (isinstance(keep, str) and x.key == keep) or (isinstance(keep, Entry) and x.key == keep.key))):
-                    idx = i
+                    idx, kept = i, True
                     break
         self.results.set_empty(self.modes[mode].empty_text() if mode in self.modes else
                                "⏎ to search" if mode in ("arxiv", "mr") else
@@ -436,7 +437,8 @@ class Main(SyncMixin, DownloadsMixin, OnlineMixin, MarksMixin, EntryMixin, Scree
         top = 0
         if stay:
             want = self._item_id(sel) if sel is not None else None
-            found = next((i for i, x in enumerate(self.items) if self._item_id(x) == want), None)
+            found = idx if kept else None if keep is not None else \
+                next((i for i, x in enumerate(self.items) if self._item_id(x) == want), None)
             if found is not None:
                 idx, top = found, max(0, found - old_row)
             else:                                   # the selected row went away: stay where we were
@@ -999,18 +1001,16 @@ class Main(SyncMixin, DownloadsMixin, OnlineMixin, MarksMixin, EntryMixin, Scree
             self.notify(f"{cmd[0]}: {ex}", title="page_viewer", severity="error", timeout=6)
 
     def after_change(self, keep=None):
-        """Refresh after a change: select `keep` if given, otherwise stay where we are (if the
-        selected row went away, e.g. a linked document in /check identify, the next one is selected)."""
+        """Refresh after a change: select `keep` if given, otherwise stay where we are (if the row
+        went away, e.g. a linked document in /check identify or a linked entry in a -pdf list, the
+        next one is selected)."""
         self._cand_cache.clear()
         self._file_cand_cache.clear()
         self._dup_cache.clear()
         for k in [k for k in self.marked if k not in self.core.bib.by_key]:
             del self.marked[k]
         self.update_header()
-        if keep is None:
-            self.refresh_list(stay=True)
-        else:
-            self.refresh_list(keep=keep)
+        self.refresh_list(keep=keep, stay=True)
 
     # link a document to an entry ------------------------------------------
 
