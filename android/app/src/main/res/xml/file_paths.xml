@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the library can be anywhere on the phone (internal storage or an SD card) -->
+<paths>
+    <root-path name="root" path="/" />
+</paths>

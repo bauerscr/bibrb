@@ -305,10 +305,11 @@ All of this is configurable (`export_*` in the config, see `bibrb --print-config
 shell script, the output is identical except that (a) no dangling `,` is left before `}`,
 (b) accented initials are correct (`\'{A}.` instead of `\.`), and (c) broken `crossref` values are removed.
 
-**Index for the iPad app.** `/export` also writes `index_file` (default `.bibrb/index.json` in the library
-folder, ~3 MB): all entries with plain-text authors/title/journal, identifiers, groups, linked file paths and
-a pre-normalised search text. It travels to the iPad with the PDFs (Syncthing / Möbius Sync); add `.bibrb/`
-to the library's `.gitignore`. `index_file = ""` switches it off.
+**Index for the iPad and Android apps.** `/export` also writes `index_file` (default `.bibrb/index.json` in
+the library folder, ~3 MB): all entries with plain-text authors/title/journal, identifiers, groups, linked file
+paths and a pre-normalised search text. It travels to the iPad or phone with the PDFs (Syncthing / Möbius
+Sync); add `.bibrb/` to the library's `.gitignore`. `index_file = ""` switches it off. The apps are in
+`ipad/` and `android/` (see their READMEs).
 
 **Export on quit.** With `export_on_quit = true` (default), quitting after `papers.bib` changed (in bibrb or
 elsewhere) first runs `/export`, then offers commit + push, so the commit includes the fresh `all.bib`.
