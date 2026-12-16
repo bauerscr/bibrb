@@ -14,7 +14,7 @@ struct TextHit: Identifiable, Hashable {
 /// page (row id = document id * 100000 + page). Read-only; same search rules as the terminal app:
 /// every word (or "quoted phrase") must occur in the document; documents with the words together
 /// on a page come first, ordered by their best page.
-final class FullTextIndex {
+final class FullTextIndex: @unchecked Sendable {     // used only on `queue`, one search at a time
     static let version: Int32 = 3      // bibrb/fulltext.py VERSION
     static let pagesPerDoc: Int64 = 100_000
 
@@ -38,6 +38,15 @@ final class FullTextIndex {
             if let c = sqlite3_column_text(stmt, 1) {
                 self.docs[id] = String(cString: c)
             }
+        }
+    }
+
+    /// All searches run here: SQLite connections are not to be used from two threads at once.
+    private let queue = DispatchQueue(label: "bibrb.fulltext", qos: .userInitiated)
+
+    func searchInBackground(_ text: String) async -> [TextHit] {
+        await withCheckedContinuation { cont in
+            queue.async { cont.resume(returning: self.search(text)) }
         }
     }
 

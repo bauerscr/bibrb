@@ -30,8 +30,11 @@ class PdfDoc private constructor(private val fd: ParcelFileDescriptor, private v
     suspend fun render(index: Int, width: Int): Pair<Bitmap, RectF>? = withContext(thread) {
         if (closed) return@withContext null
         renderer.openPage(index).use { page ->
-            val h = (width.toLong() * page.height / page.width).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(width, h, Bitmap.Config.ARGB_8888)
+            // at most MAX_PIXELS (a tall page is drawn narrower and scaled up; no out-of-memory)
+            val ratio = page.height.toDouble() / page.width.coerceAtLeast(1)
+            val w = minOf(width.toDouble(), Math.sqrt(MAX_PIXELS / ratio)).toInt().coerceAtLeast(1)
+            val h = (w * ratio).toInt().coerceIn(1, MAX_PIXELS / w)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(Color.WHITE)
             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             bmp to RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
@@ -55,6 +58,8 @@ class PdfDoc private constructor(private val fd: ParcelFileDescriptor, private v
     }
 
     companion object {
+        private const val MAX_PIXELS = 12_000_000
+
         fun open(file: File): PdfDoc? = try {
             val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             try {

@@ -42,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import org.bibrb.reader.LibraryStore
 import java.io.File
@@ -70,11 +72,21 @@ fun App(store: LibraryStore) {
     val chooseFolder = { picker.launch(null) }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        val pv = store.pageView
-        when {
-            store.folder == null || !store.hasStorageAccess -> Onboarding(store, chooseFolder)
-            pv != null -> PageViewer(store, pv, close = { store.pageView = null })
-            else -> LibraryScreen(store, chooseFolder)
+        if (store.folder == null || !store.hasStorageAccess) {
+            Onboarding(store, chooseFolder)
+        } else {
+            LibraryScreen(store, chooseFolder)
+            // over the library, so that its list, scroll position and drawer stay as they were
+            store.pageView?.let { pv ->
+                Dialog(
+                    onDismissRequest = { store.pageView = null },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                ) {
+                    Surface(Modifier.fillMaxSize()) {
+                        PageViewer(store, pv, close = { store.pageView = null })
+                    }
+                }
+            }
         }
     }
 }

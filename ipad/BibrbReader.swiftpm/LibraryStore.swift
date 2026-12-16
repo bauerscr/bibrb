@@ -22,7 +22,11 @@ final class LibraryStore: ObservableObject {
     @Published var pageView: PageView? = nil            // a PDF opened at a page (full-text hits)
     @Published private(set) var textIndex: FullTextIndex? = nil
     private var textIndexDate: Date? = nil
-    private var textCache: (query: String, hits: [TextHit]) = ("", [])
+    /// Full-text hits for `textQuery`, searched in the background (FullTextIndex.queue).
+    @Published private(set) var textHits: [TextHit] = []
+    @Published private(set) var textSearching = false
+    private(set) var textQuery = ""
+    private var textTask: Task<Void, Never>? = nil
     private var snippetCache: [String: Snippet] = [:]
     @Published private(set) var recents: [String] = UserDefaults.standard.stringArray(forKey: "recentKeys") ?? []
 
@@ -148,17 +152,41 @@ final class LibraryStore: ObservableObject {
         if date == textIndexDate, textIndex != nil { return }
         textIndex = FullTextIndex(url: url)
         textIndexDate = date
-        textCache = ("", [])
+        textQuery = ""
+        textHits = []
         snippetCache = [:]
+        searchText()
+    }
+
+    /// Search the full text for the query, after a short pause in typing, off the main thread
+    /// (a common word in a large index takes a moment).
+    func searchText() {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard scope == .fullText else { return }
+        if q == textQuery, textIndex != nil { return }
+        textTask?.cancel()
+        guard let idx = textIndex, !q.isEmpty else {
+            textQuery = q
+            textHits = []
+            textSearching = false
+            return
+        }
+        textTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { return }
+            textSearching = true
+            let hits = await idx.searchInBackground(q)
+            if Task.isCancelled { return }
+            textQuery = q
+            textHits = hits
+            textSearching = false
+        }
     }
 
     /// Full-text hits for the search text, limited by the sidebar (folder, group, recent) and the tokens.
     var textResults: [TextHit] {
-        guard let textIndex else { return [] }
-        let q = query.trimmingCharacters(in: .whitespaces)
-        if q.isEmpty { return [] }
-        if textCache.query != q { textCache = (q, textIndex.search(q)) }
-        return textCache.hits.filter { hit in
+        if textIndex == nil || textQuery.isEmpty { return [] }
+        return textHits.filter { hit in
             let es = entriesByFile[hit.rel] ?? []
             switch shelf ?? .all {
             case .all: break
@@ -176,18 +204,18 @@ final class LibraryStore: ObservableObject {
     func open(_ hit: TextHit, page: Int? = nil) {
         guard fileExists(hit.rel), let url = fileURL(hit.rel) else { return }
         if let e = entry(for: hit) { noteRecent(e.key) }
-        let words = FullTextIndex.terms(query).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        let words = FullTextIndex.terms(textQuery).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         pageView = PageView(url: url, title: entry(for: hit)?.title ?? (hit.rel as NSString).lastPathComponent,
                             pages: hit.pages, start: page ?? hit.pages.first ?? 1, words: words)
     }
 
-    func cachedSnippet(_ hit: TextHit) -> Snippet? { snippetCache[hit.rel + "|" + textCache.query] }
+    func cachedSnippet(_ hit: TextHit) -> Snippet? { snippetCache[hit.rel + "|" + textQuery] }
 
     /// The passage on the first matching page (PDFKit, off the main thread).
     func loadSnippet(_ hit: TextHit) async {
-        let key = hit.rel + "|" + textCache.query
+        let key = hit.rel + "|" + textQuery
         guard snippetCache[key] == nil, let url = fileURL(hit.rel), let page = hit.pages.first else { return }
-        let words = FullTextIndex.terms(textCache.query).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        let words = FullTextIndex.terms(textQuery).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         let found = await Task.detached(priority: .utility) { () -> Snippet? in
             guard let doc = PDFDocument(url: url), let text = doc.page(at: page - 1)?.string else { return nil }
             return Snippet.find(in: text, words: words, page: page)
@@ -280,7 +308,7 @@ final class LibraryStore: ObservableObject {
         let url = folder.appendingPathComponent(indexPath)
         let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
         loadTextIndex()                      // the full-text index may have changed on its own
-        if !force, date != nil, date == indexDate { return }
+        if !force, loading || (date != nil && date == indexDate) { return }
         loading = true
         Task.detached(priority: .userInitiated) {
             let result: Result<LibraryIndex, Error>

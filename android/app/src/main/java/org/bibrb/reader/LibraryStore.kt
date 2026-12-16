@@ -62,23 +62,34 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
         addAll(prefs.getString("recentKeys", "")!!.split('\n').filter { it.isNotEmpty() })
     }
 
-    // derived from the index when it is loaded
-    private var byKey: Map<String, BibEntry> = emptyMap()
-    private var entriesByFile: Map<String, List<BibEntry>> = emptyMap()
-    private var folderCounts = listOf<NamedCount>()
-    private var folderCountsPDF = listOf<NamedCount>()
-    private var groupCounts = listOf<NamedCount>()
-    private var groupCountsPDF = listOf<NamedCount>()
-    private var totalPDF = 0
-    private var journalCounts = listOf<NamedCount>()
-    private var authorCounts = listOf<Triple<String, String, Int>>()     // token, name, count
+    /** Lookups derived from the index: built in the background, replaced as a whole on the main thread. */
+    private class Derived(
+        val byKey: Map<String, BibEntry> = emptyMap(),
+        val entriesByFile: Map<String, List<BibEntry>> = emptyMap(),
+        val folderCounts: List<NamedCount> = emptyList(),
+        val folderCountsPDF: List<NamedCount> = emptyList(),
+        val groupCounts: List<NamedCount> = emptyList(),
+        val groupCountsPDF: List<NamedCount> = emptyList(),
+        val totalPDF: Int = 0,
+        val journalCounts: List<NamedCount> = emptyList(),
+        val authorCounts: List<Triple<String, String, Int>> = emptyList(),     // token, name, count
+    )
+    private var derived = Derived()
     private var indexDate: Long? = null
+    private var loadJob: Job? = null
 
-    // full text: the index is used from one thread only
+    /** "All files access" (Settings): needed to read the Syncthing folder. Checked again on resume.
+     *  (Declared before anything that reads it while the store is created.) */
+    var hasStorageAccess by mutableStateOf(Environment.isExternalStorageManager())
+        private set
+
+    // full text: the open index (ftOpen, ftDate) belongs to textThread, which alone opens, searches
+    // and closes it; `textIndex` only tells the UI that there is one (and how many documents)
     private val textThread = Dispatchers.IO.limitedParallelism(1)
+    private var ftOpen: FullTextIndex? = null
+    private var ftDate: Long? = null
     var textIndex by mutableStateOf<FullTextIndex?>(null)
         private set
-    private var textIndexDate: Long? = null
     var textHitsAll by mutableStateOf<List<TextHit>>(emptyList())
         private set
     private var textQuery = ""                   // the query textHitsAll belong to
@@ -88,10 +99,6 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
     private val snippets = mutableStateMapOf<String, Snippet>()
     private val snippetsTried = HashSet<String>()
     private val snippetPermits = Semaphore(2)
-
-    init {
-        if (folder != null) reload(force = true)
-    }
 
     // MARK: results
 
@@ -118,12 +125,12 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
     }
 
     /** Drawer counts (counting only entries with a document while that filter is on). */
-    val folders: List<NamedCount> get() = if (onlyWithPDF) folderCountsPDF else folderCounts
-    val groups: List<NamedCount> get() = if (onlyWithPDF) groupCountsPDF else groupCounts
-    val total: Int? get() = index?.let { if (onlyWithPDF) totalPDF else it.count }
-    val topJournals: List<String> get() = journalCounts.take(40).map { it.name }
+    val folders: List<NamedCount> get() = if (onlyWithPDF) derived.folderCountsPDF else derived.folderCounts
+    val groups: List<NamedCount> get() = if (onlyWithPDF) derived.groupCountsPDF else derived.groupCounts
+    val total: Int? get() = index?.let { if (onlyWithPDF) derived.totalPDF else it.count }
+    val topJournals: List<String> get() = derived.journalCounts.take(40).map { it.name }
 
-    fun entry(key: String?): BibEntry? = key?.let { byKey[it] }
+    fun entry(key: String?): BibEntry? = key?.let { derived.byKey[it] }
 
     fun showOnlyWithPDF(on: Boolean) {
         onlyWithPDF = on
@@ -166,14 +173,14 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
         val last = text.split(' ').lastOrNull { it.isNotEmpty() } ?: return emptyList()
         val word = normalize(last)
         if (word.length < 2 || ':' in word) return emptyList()
-        val out = authorCounts.asSequence().filter { it.first.startsWith(word) }.take(5)
+        val out = derived.authorCounts.asSequence().filter { it.first.startsWith(word) }.take(5)
             .map { FilterToken(FilterToken.Kind.Author, it.second) }.toMutableList()
-        out += journalCounts.asSequence().filter { normalize(it.name).contains(word) }.take(3)
+        out += derived.journalCounts.asSequence().filter { normalize(it.name).contains(word) }.take(3)
             .map { FilterToken(FilterToken.Kind.Journal, it.name) }
         return out.filter { it !in tokens }
     }
 
-    private fun rebuildDerived(idx: LibraryIndex) {
+    private fun buildDerived(idx: LibraryIndex): Derived {
         val bk = HashMap<String, BibEntry>()
         val byFile = HashMap<String, MutableList<BibEntry>>()
         val f = HashMap<String, Int>()
@@ -200,18 +207,23 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
             }
         }
         val byCount = compareByDescending<NamedCount> { it.count }.thenBy { it.name }
-        byKey = bk
-        entriesByFile = byFile
         // only real folders of the library (not "http:" from web links, or broken paths)
-        folderCounts = f.filter { ':' !in it.key && folderExists(it.key) }
+        val folderCounts = f.filter { ':' !in it.key && folderExists(it.key) }
             .map { NamedCount(it.key, it.value) }.sortedWith(byCount)
-        folderCountsPDF = folderCounts.map { NamedCount(it.name, fp[it.name] ?: 0) }
-        groupCounts = g.map { NamedCount(it.key, it.value) }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        groupCountsPDF = groupCounts.map { NamedCount(it.name, gp[it.name] ?: 0) }
-        totalPDF = idx.entries.count { it.hasFile }
-        journalCounts = idx.journals.map { NamedCount(it.key, it.value) }.sortedWith(byCount)
-        authorCounts = a.map { Triple(it.key, it.value.first, it.value.second) }
-            .sortedWith(compareByDescending<Triple<String, String, Int>> { it.third }.thenBy { it.second })
+        val groupCounts = g.map { NamedCount(it.key, it.value) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        return Derived(
+            byKey = bk,
+            entriesByFile = byFile,
+            folderCounts = folderCounts,
+            folderCountsPDF = folderCounts.map { NamedCount(it.name, fp[it.name] ?: 0) },
+            groupCounts = groupCounts,
+            groupCountsPDF = groupCounts.map { NamedCount(it.name, gp[it.name] ?: 0) },
+            totalPDF = idx.entries.count { it.hasFile },
+            journalCounts = idx.journals.map { NamedCount(it.key, it.value) }.sortedWith(byCount),
+            authorCounts = a.map { Triple(it.key, it.value.first, it.value.second) }
+                .sortedWith(compareByDescending<Triple<String, String, Int>> { it.third }.thenBy { it.second }),
+        )
     }
 
     // MARK: full text
@@ -219,15 +231,17 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
     /** Open `.bibrb/fulltext.sqlite` (written by /export) when it is new or changed. */
     private fun loadTextIndex() {
         val file = file(TEXT_INDEX_PATH) ?: return
-        val date = file.lastModified().takeIf { file.isFile }
-        if (date != null && date == textIndexDate && textIndex != null) return
         viewModelScope.launch {
-            val opened = withContext(textThread) {
-                textIndex?.close()
-                if (date == null) null else FullTextIndex.open(file)
+            val (changed, opened) = withContext(textThread) {
+                val date = file.lastModified().takeIf { file.isFile }
+                if (date == ftDate && (date == null || ftOpen != null)) return@withContext false to ftOpen
+                ftOpen?.close()
+                ftOpen = date?.let { FullTextIndex.open(file) }
+                ftDate = date            // a file that cannot be opened is tried again when it changes
+                true to ftOpen
             }
+            if (!changed) return@launch
             textIndex = opened
-            textIndexDate = if (opened != null) date else null
             textQuery = ""
             textHitsAll = emptyList()
             snippets.clear()
@@ -250,10 +264,13 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
         textJob = viewModelScope.launch {
             delay(250)
             textSearching = true
-            val hits = withContext(textThread) { textIndex?.search(q) ?: emptyList() }
-            textQuery = q
-            textHitsAll = hits
-            textSearching = false
+            try {
+                val hits = withContext(textThread) { ftOpen?.search(q) ?: emptyList() }
+                textQuery = q
+                textHitsAll = hits
+            } finally {
+                textSearching = false
+            }
         }
     }
 
@@ -262,7 +279,7 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
         val toks = tokens.toList()
         val s = shelf
         textHitsAll.filter { hit ->
-            val es = entriesByFile[hit.rel] ?: emptyList()
+            val es = derived.entriesByFile[hit.rel] ?: emptyList()
             val inShelf = when (s) {
                 Shelf.All -> true
                 Shelf.Recent -> es.any { it.key in recents }
@@ -273,7 +290,7 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun entry(hit: TextHit): BibEntry? = entriesByFile[hit.rel]?.firstOrNull()
+    fun entry(hit: TextHit): BibEntry? = derived.entriesByFile[hit.rel]?.firstOrNull()
 
     /** Open a document at the first page of a hit (or at `page`), with the words highlighted. */
     fun open(hit: TextHit, page: Int? = null) {
@@ -388,21 +405,21 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
 
     // MARK: folder
 
-    /** "All files access" (Settings): needed to read the Syncthing folder. Checked again on resume. */
-    var hasStorageAccess by mutableStateOf(Environment.isExternalStorageManager())
-        private set
-
     /** The app came to the foreground: access may have been granted, a new index may have come. */
     fun resumed() {
         val had = hasStorageAccess
         hasStorageAccess = Environment.isExternalStorageManager()
-        reload(force = !had && hasStorageAccess || index == null)
+        reload(force = !had && hasStorageAccess)
     }
 
     fun useFolder(dir: File) {
         prefs.edit { putString("folder", dir.path) }
         folder = dir
+        index = null                    // not the old folder's papers while the new index loads
+        derived = Derived()
+        indexDate = null
         shelf = Shelf.All
+        selection = null
         reload(force = true)
     }
 
@@ -419,29 +436,35 @@ class LibraryStore(app: Application) : AndroidViewModel(app) {
             problem = "Bibrb needs access to all files to read the library folder."
             return
         }
-        val date = f.lastModified().takeIf { f.isFile }
         loadTextIndex()                     // the full-text index may have changed on its own
-        if (!force && date != null && date == indexDate) return
+        val date = f.lastModified().takeIf { f.isFile }
+        if (!force && (loadJob?.isActive == true || (index != null && date == indexDate))) return
+        loadJob?.cancel()
         loading = true
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { LibraryIndex.parse(f.readText()) } }
-            result.onSuccess { idx ->
-                withContext(Dispatchers.Default) { rebuildDerived(idx) }
-                index = idx
-                indexDate = date
-                problem = null
-            }.onFailure { ex ->
-                problem = if (f.isFile) "Could not read $INDEX_PATH: ${ex.message}"
-                else "No $INDEX_PATH in ${folder?.path} yet. Run /export in bibrb on the computer " +
-                    "and let Syncthing bring it over."
+        loadJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { LibraryIndex.parse(f.readText()).let { it to buildDerived(it) } }
+                }
+                result.onSuccess { (idx, d) ->
+                    derived = d
+                    index = idx
+                    indexDate = date
+                    problem = null
+                }.onFailure { ex ->
+                    problem = if (f.isFile) "Could not read $INDEX_PATH: ${ex.message}"
+                    else "No $INDEX_PATH in ${folder?.path} yet. Run /export in bibrb on the computer " +
+                        "and let Syncthing bring it over."
+                }
+            } finally {
+                if (loadJob === coroutineContext[Job]) loading = false     // not when a newer load replaced it
             }
-            loading = false
         }
     }
 
     override fun onCleared() {
         // viewModelScope is cancelled by now; close on the index's own thread
-        textIndex?.let { idx -> CoroutineScope(textThread).launch { idx.close() } }
+        CoroutineScope(textThread).launch { ftOpen?.close(); ftOpen = null }
     }
 
     companion object {

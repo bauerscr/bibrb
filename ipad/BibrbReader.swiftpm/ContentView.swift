@@ -69,6 +69,8 @@ struct LibraryView: View {
                 Label(t.label, systemImage: t.icon).searchCompletion(t)
             }
         }
+        .onChange(of: store.query) { _, _ in store.searchText() }
+        .onChange(of: store.scope) { _, _ in store.searchText() }
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .navigationTitle("\((store.shelf ?? .all).title) · \(results.count)\(store.onlyWithPDF ? " with PDF" : "")")
@@ -94,7 +96,7 @@ struct LibraryView: View {
                 TextHitRow(hit: hit, entry: store.entry(for: hit), snippet: store.cachedSnippet(hit))
             }
             .buttonStyle(.plain)
-            .task(id: hit.rel + store.query) { await store.loadSnippet(hit) }
+            .task(id: hit.rel + "|" + store.textQuery) { await store.loadSnippet(hit) }
             .contextMenu {
                 Section("Open at") {
                     ForEach(hit.pages.prefix(12), id: \.self) { p in
@@ -123,7 +125,9 @@ struct LibraryView: View {
                 ContentUnavailableView("Search the text of all PDFs", systemImage: "doc.text.magnifyingglass",
                                        description: Text("Every word must occur; \"a phrase\" in quotes. "
                                                          + "\(store.textIndex?.count ?? 0) documents indexed."))
-            } else if hits.isEmpty {
+            } else if store.textSearching && hits.isEmpty {
+                ProgressView("Searching…")
+            } else if hits.isEmpty && store.textQuery == store.query.trimmingCharacters(in: .whitespaces) {
                 ContentUnavailableView.search(text: store.query)
             }
         }
